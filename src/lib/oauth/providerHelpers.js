@@ -1,3 +1,5 @@
+import { buildKiroIdentityHeaders } from "open-sse/shared/kiroIdentity.js";
+
 const BASE64_BLOCK_SIZE = 4;
 
 function validateXaiOAuthEndpoint(rawUrl, field) {
@@ -58,6 +60,9 @@ const KIRO_PROFILE_REGIONS = ["us-east-1", "eu-central-1"];
 
 async function listKiroProfileArnInRegion(accessToken, region) {
   const arnOf = (p) => p?.arn?.trim?.() || p?.profileArn?.trim?.() || null;
+  // Same Kiro IDE identity as inference, so profile discovery clears the
+  // client-version gate too (#5613).
+  const identityHeaders = buildKiroIdentityHeaders({ accessToken });
   // CodeWhisperer merged into Amazon Q Developer. The legacy
   // `codewhisperer.{region}` host only resolves in us-east-1; the regional
   // service (e.g. an eu-central-1 profile) lives at `q.{region}.amazonaws.com`.
@@ -68,11 +73,13 @@ async function listKiroProfileArnInRegion(accessToken, region) {
     "x-amz-target": "AmazonCodeWhispererService.ListAvailableProfiles",
     Authorization: `Bearer ${accessToken}`,
     Accept: "application/json",
+    ...identityHeaders,
   };
   const restHeaders = {
     "Content-Type": "application/json",
     Authorization: `Bearer ${accessToken}`,
     Accept: "application/json",
+    ...identityHeaders,
   };
   const attempts = [
     { label: "q-rpc", url: `https://q.${region}.amazonaws.com`, headers: rpcHeaders },

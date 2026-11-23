@@ -5,6 +5,7 @@ import { AI_MODELS } from "@/shared/constants/config";
 import { getProviderAlias, ALIAS_TO_ID } from "@/shared/constants/providers";
 import { buildModelManagementCatalog } from "@/app/api/v1/models/route.js";
 import { getCapabilitiesForModel } from "open-sse/providers/capabilities.js";
+import { getThinkingLevels } from "open-sse/providers/thinkingLevels.js";
 
 // GET /api/models - Get models with aliases
 export async function GET(request) {
@@ -33,12 +34,18 @@ export async function GET(request) {
         // Looking the alias up misses every provider-scoped entry and falls
         // through to the name heuristics, which is why Qoder's models reported
         // vision:false and the "Add Vision Model" picker listed almost nothing.
-        const c = getCapabilitiesForModel(ALIAS_TO_ID[m.provider] || m.provider, m.model);
+        // Thinking levels are keyed the same way.
+        const capsProvider = ALIAS_TO_ID[m.provider] || m.provider;
+        const c = getCapabilitiesForModel(capsProvider, m.model);
+        const thinkingLevels = getThinkingLevels(capsProvider, m.model);
         return {
           ...m,
           fullModel,
           routedModel,
           alias: modelAliases[fullModel] || m.model,
+          // Same per-model set /v1/models already publishes, so CLI-tool cards can
+          // seed thinking levels instead of guessing them (Pi, opencode).
+          ...(Array.isArray(thinkingLevels) && thinkingLevels.length > 0 ? { thinking_levels: thinkingLevels } : {}),
           caps: {
             vision: c.vision,
             search: c.search,
@@ -69,6 +76,7 @@ export async function GET(request) {
       const fullModel = `${m.providerAlias}/${m.id}`;
       const providerId = ALIAS_TO_ID[m.providerAlias] || m.providerAlias;
       const c = getCapabilitiesForModel(providerId, m.id);
+      const thinkingLevels = getThinkingLevels(providerId, m.id);
       models.push({
         provider: m.providerAlias,
         model: m.id,
@@ -76,6 +84,7 @@ export async function GET(request) {
         fullModel,
         routedModel: fullModel,
         alias: modelAliases[fullModel] || m.id,
+        ...(Array.isArray(thinkingLevels) && thinkingLevels.length > 0 ? { thinking_levels: thinkingLevels } : {}),
         caps: {
           vision: c.vision,
           search: c.search,
