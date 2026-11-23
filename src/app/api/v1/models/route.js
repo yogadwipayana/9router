@@ -25,6 +25,7 @@ import { PROVIDERS } from "open-sse/config/providers.js";
 import { proxyAwareFetch } from "open-sse/utils/proxyFetch.js";
 import { resolveZedModels } from "open-sse/shared/zedAuth.js";
 import { resolveCommandCodeModels } from "open-sse/services/commandcodeModels.js";
+import { resolveOpencodeFreeModels } from "open-sse/services/opencodeModels.js";
 import { updateProviderCredentials } from "@/sse/services/tokenRefresh";
 import { resolveConnectionProxyConfig } from "@/lib/network/connectionProxy";
 import { capabilitiesFromServiceKind, getCapabilitiesForModel, aggregateComboCapabilities } from "open-sse/providers/capabilities.js";
@@ -97,38 +98,9 @@ function hostedGatewayResolver(providerId) {
 
 const LIVE_MODEL_RESOLVERS = {
   ...Object.fromEntries(HOSTED_GATEWAY_PROVIDER_IDS.map((id) => [id, hostedGatewayResolver(id)])),
-  opencode: async (conn) => {
-    try {
-      const res = await fetch("https://opencode.ai/zen/v1/models", {
-        headers: { "x-opencode-client": "desktop" },
-        cache: "no-store",
-      });
-      if (!res.ok) return null;
-      const data = await res.json();
-      const raw = Array.isArray(data?.models) ? data.models : Array.isArray(data?.data) ? data.data : [];
-      const KNOWN_FREE = new Set(["big-pickle"]);
-      const DEAD = new Set(["deepseek-v4-flash-free"]);
-      const models = raw
-        .filter((m) => {
-          const id = m?.id || m?.name;
-          if (typeof id !== "string") return false;
-          return id.endsWith("-free") || KNOWN_FREE.has(id);
-        })
-        .filter((m) => !DEAD.has(m?.id || m?.name))
-        .map((m) => {
-          const id = m.id || m.name;
-          const caps = {};
-          if (m.limit?.context) caps.contextWindow = m.limit.context;
-          if (m.limit?.output) caps.maxOutput = m.limit.output;
-          if (m.capabilities?.reasoning?.supported) caps.reasoning = true;
-          if (m.capabilities?.tools?.supported) caps.tools = true;
-          return { id, name: m.name || id, capabilities: Object.keys(caps).length ? caps : undefined };
-        });
-      return models.length ? { models } : null;
-    } catch {
-      return null;
-    }
-  },
+  // Cached + time-bounded in the service: opencode is a no-auth free provider,
+  // so every /v1/models call would otherwise fan out to opencode.ai.
+  opencode: async () => resolveOpencodeFreeModels(),
   kiro: async (conn) => {
     const result = await resolveKiroModels({
       accessToken: conn.accessToken,

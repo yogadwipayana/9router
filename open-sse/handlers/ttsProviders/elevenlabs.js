@@ -1,43 +1,55 @@
 // ElevenLabs TTS — voice id with optional model_id prefix
 import { Buffer } from "node:buffer";
+import { createHash } from "node:crypto";
+
+// Live catalog lookups are keyed by a digest, never the raw key, and bounded so
+// a slow vendor cannot stall the dashboard picker.
+const LOOKUP_TIMEOUT_MS = 8000;
+const cacheKey = (apiKey) => createHash("sha256").update(String(apiKey)).digest("hex");
 
 const VOICES_TTL = 24 * 60 * 60 * 1000;
-const _voicesCache = new Map(); // by API key
+const _voicesCache = new Map(); // by sha256(API key)
 
 export async function fetchElevenLabsVoices(apiKey) {
   if (!apiKey) throw new Error("ElevenLabs API key required");
   const now = Date.now();
-  const cached = _voicesCache.get(apiKey);
+  const key = cacheKey(apiKey);
+  const cached = _voicesCache.get(key);
   if (cached && now - cached.time < VOICES_TTL) return cached.voices;
 
   const res = await fetch("https://api.elevenlabs.io/v1/voices", {
     headers: { "xi-api-key": apiKey, "Content-Type": "application/json" },
+    signal: AbortSignal.timeout(LOOKUP_TIMEOUT_MS),
   });
   if (!res.ok) throw new Error(`ElevenLabs voices fetch failed: ${res.status}`);
   const data = await res.json();
   // Normalize: derive lang from labels for grouping
   const voices = (data.voices || []).map((v) => ({ ...v, lang: v.labels?.language || "en" }));
-  _voicesCache.set(apiKey, { voices, time: now });
+  _voicesCache.set(key, { voices, time: now });
   return voices;
 }
 
 const MODELS_TTL = 24 * 60 * 60 * 1000;
-const _modelsCache = new Map(); // by API key
+const _modelsCache = new Map(); // by sha256(API key)
 
 // Live TTS model list for this account (GET /v1/models needs a key). New ElevenLabs
 // models appear here without a 9Router release; callers fall back to the static list.
 export async function fetchElevenLabsModels(apiKey) {
   if (!apiKey) throw new Error("ElevenLabs API key required");
   const now = Date.now();
-  const cached = _modelsCache.get(apiKey);
+  const key = cacheKey(apiKey);
+  const cached = _modelsCache.get(key);
   if (cached && now - cached.time < MODELS_TTL) return cached.models;
 
-  const res = await fetch("https://api.elevenlabs.io/v1/models", { headers: { "xi-api-key": apiKey } });
+  const res = await fetch("https://api.elevenlabs.io/v1/models", {
+    headers: { "xi-api-key": apiKey },
+    signal: AbortSignal.timeout(LOOKUP_TIMEOUT_MS),
+  });
   if (!res.ok) throw new Error(`ElevenLabs models fetch failed: ${res.status}`);
   const models = (await res.json())
     .filter((m) => m.can_do_text_to_speech && !m.requires_alpha_access)
     .map((m) => ({ id: m.model_id, name: m.name || m.model_id, type: "tts" }));
-  _modelsCache.set(apiKey, { models, time: now });
+  _modelsCache.set(key, { models, time: now });
   return models;
 }
 
