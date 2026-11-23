@@ -6,6 +6,26 @@ import { generateSessionId } from "../executors/opencode-zen.js";
 
 const OPENCODE_PROVIDERS = new Set(["opencode", "opencode-zen"]);
 
+// Cloudflare-style URLs splice the account id and the client's model id into the
+// API path that receives the operator's token. Only plain path segments may get
+// there: a dot segment, percent-escape, query or fragment character would let a
+// client steer the request to another endpoint of the same API.
+const SYSTEMONE_ACCOUNT_ID_RE = /^[A-Za-z0-9-]{1,64}$/;
+const SYSTEMONE_MODEL_PATH_RE = /^[A-Za-z0-9@_:+-][A-Za-z0-9@._:+-]*(?:\/[A-Za-z0-9@_:+-][A-Za-z0-9@._:+-]*)*$/;
+
+// True when `url` still sits under the template's fixed prefix after splicing.
+function staysUnderPrefix(url, prefix) {
+  try {
+    const target = new URL(url);
+    const base = new URL(prefix);
+    return target.origin === base.origin
+      && target.pathname.startsWith(base.pathname)
+      && !target.search && !target.hash;
+  } catch {
+    return false;
+  }
+}
+
 function isPlainObject(value) {
   return Boolean(value) && typeof value === "object" && !Array.isArray(value);
 }
@@ -83,17 +103,27 @@ export async function handleSystemoneCore({
   }
   // Cloudflare-style endpoints embed the account and model in the path.
   if (targetUrl.includes("{accountId}")) {
-    const accountId = credentials?.providerSpecificData?.accountId;
+    const accountId = String(credentials?.providerSpecificData?.accountId ?? "").trim();
     if (!accountId) {
       return createErrorResult(
         HTTP_STATUS.BAD_REQUEST,
         `Provider '${provider}' requires accountId in providerSpecificData.`
       );
     }
+    if (!SYSTEMONE_ACCOUNT_ID_RE.test(accountId)) {
+      return createErrorResult(HTTP_STATUS.BAD_REQUEST, `Provider '${provider}' has an invalid accountId.`);
+    }
     targetUrl = targetUrl.replace("{accountId}", accountId);
   }
   if (targetUrl.includes("{model}")) {
+    if (typeof model !== "string" || !SYSTEMONE_MODEL_PATH_RE.test(model)) {
+      return createErrorResult(HTTP_STATUS.BAD_REQUEST, `Invalid model id for provider '${provider}'.`);
+    }
+    const prefix = targetUrl.slice(0, targetUrl.indexOf("{model}"));
     targetUrl = targetUrl.replace(/\{model\}/g, model);
+    if (!staysUnderPrefix(targetUrl, prefix)) {
+      return createErrorResult(HTTP_STATUS.BAD_REQUEST, `Invalid model id for provider '${provider}'.`);
+    }
   }
 
   // Validate input at the trust boundary; field/question schema details are upstream's job.
