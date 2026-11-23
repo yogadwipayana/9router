@@ -59,10 +59,16 @@ function stubText({ name, mime, bytes, reason }) {
  *   --<boundary>\r\nContent-Disposition: form-data; name="file"; filename="image.png"\r\n...
  * The boundary prefix `----qodercli-` is part of the client's own format.
  */
+// The part Content-Type comes from a client-supplied media_type / data-URI
+// mime, so only a bare type/subtype token may reach the multipart header — a
+// CR/LF in it would otherwise inject part headers.
+const MULTIPART_MIME_RE = /^[a-z0-9][a-z0-9!#$&^_.+-]*\/[a-z0-9][a-z0-9!#$&^_.+-]*$/i;
+
 export function buildMultipartFile(buffer, { fieldName = "file", fileName, mediaType } = {}) {
   const boundary = `----qodercli-${uuidv4().replace(/-/g, "")}`;
+  const partType = MULTIPART_MIME_RE.test(String(mediaType || "")) ? mediaType : "application/octet-stream";
   const head = Buffer.from(
-    `--${boundary}\r\nContent-Disposition: form-data; name="${fieldName}"; filename="${fileName}"\r\nContent-Type: ${mediaType || "application/octet-stream"}\r\n\r\n`,
+    `--${boundary}\r\nContent-Disposition: form-data; name="${fieldName}"; filename="${fileName}"\r\nContent-Type: ${partType}\r\n\r\n`,
   );
   const tail = Buffer.from(`\r\n--${boundary}--\r\n`);
   return { boundary, body: Buffer.concat([head, buffer, tail]) };
@@ -112,10 +118,6 @@ async function defaultUploadImage({ buffer, mediaType, credentials, proxyOptions
     name: credentials.displayName || "",
     email: credentials.email || "",
     machineId: psd.machineId || "",
-  }, {
-    // Qoder's upload signer expects the ASCII decimal multipart length, while
-    // the request body and integrity headers must continue to describe `body`.
-    signatureBody: Buffer.from(String(body.length), "ascii"),
   });
   const headers = {
     ...cosyHeaders,

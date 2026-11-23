@@ -47,6 +47,10 @@ export default {
 };
 `;
 
+const CF_ACCOUNT_ID_RE = /^[a-f0-9]{32}$/i;
+const CF_SCRIPT_NAME_RE = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
+const CF_SUBDOMAIN_RE = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i;
+
 // POST /api/proxy-pools/cloudflare-deploy
 export async function POST(request) {
   try {
@@ -57,6 +61,15 @@ export async function POST(request) {
 
     if (!accountId || !apiToken) {
       return NextResponse.json({ error: "Cloudflare Account ID and API Token are required" }, { status: 400 });
+    }
+    // Both values are spliced into Cloudflare API paths, and projectName also
+    // becomes the hostname of the stored proxy URL that provider traffic (and
+    // credentials) will be relayed through — so only bare tokens may pass.
+    if (!CF_ACCOUNT_ID_RE.test(accountId)) {
+      return NextResponse.json({ error: "Invalid Cloudflare Account ID" }, { status: 400 });
+    }
+    if (!CF_SCRIPT_NAME_RE.test(projectName)) {
+      return NextResponse.json({ error: "Project name must be 1-63 lowercase letters, digits or dashes" }, { status: 400 });
     }
 
     // 1. Upload Worker Script
@@ -118,7 +131,7 @@ export async function POST(request) {
 
     if (subdomainRes.ok) {
       const subdomainData = await subdomainRes.json();
-      if (subdomainData.result && subdomainData.result.subdomain) {
+      if (subdomainData.result && CF_SUBDOMAIN_RE.test(String(subdomainData.result.subdomain || ""))) {
         deployUrl = `https://${projectName}.${subdomainData.result.subdomain}.workers.dev`;
       }
     }
