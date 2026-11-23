@@ -78,7 +78,7 @@ async function safeNextHop(nextHop, token, log) {
  * Non-streaming: run every hop and return one combined generateContent response.
  * A failed later hop ends the turn as MAX_TOKENS so clients see a truncated finish.
  */
-export async function continueGeminiJson(firstResponse, nextHop, { log } = {}) {
+export async function continueGeminiJson(firstResponse, nextHop, { log, signal } = {}) {
   const init = { status: firstResponse.status, statusText: firstResponse.statusText, headers: rebuiltHeaders(firstResponse.headers) };
   const text = await firstResponse.text();
   let root;
@@ -91,7 +91,8 @@ export async function continueGeminiJson(firstResponse, nextHop, { log } = {}) {
   let last = first;
   let hops = 1;
 
-  while (token && hops < MAX_HOPS) {
+  // A disconnected client must not keep paying for full-prompt hops it will never read.
+  while (token && hops < MAX_HOPS && !signal?.aborted) {
     const response = await safeNextHop(nextHop, token, log);
     if (!response) break;
     let next;
@@ -227,5 +228,5 @@ export async function withGeminiLongDecode(result, { stream, nextHop, signal, lo
       response: new Response(body, { status: response.status, statusText: response.statusText, headers: rebuiltHeaders(response.headers) }),
     };
   }
-  return { ...result, response: await continueGeminiJson(response, nextHop, { log }) };
+  return { ...result, response: await continueGeminiJson(response, nextHop, { log, signal }) };
 }
