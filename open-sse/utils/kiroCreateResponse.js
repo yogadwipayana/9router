@@ -9,7 +9,6 @@ import { AWS_REGION_PATTERN } from "../config/awsConstants.js";
 import { KIRO_RUNTIME_REGIONS } from "../config/kiroConstants.js";
 
 const encoder = new TextEncoder();
-const decoder = new TextDecoder();
 
 export const KIRO_RESPONSES_DEFAULT_HOST = "https://runtime.us-east-1.kiro.dev/v1/responses";
 export const KIRO_IDE_ACP_USER_AGENT = "KiroIDE-1.4.154-KiroIDE/acp-client";
@@ -217,10 +216,14 @@ export function transformCreateResponseStreamToSSE(responseStream, model) {
   const arguedCalls = new Set();
   let hasToolCalls = false;
   let emittedRole = false;
+  // Per stream: a streaming TextDecoder holds a split multibyte tail between
+  // reads, so a shared one would leak bytes across concurrent requests.
+  const decoder = new TextDecoder();
+  let reader = null;
 
   return new ReadableStream({
     async start(controller) {
-      const reader = responseStream.getReader();
+      reader = responseStream.getReader();
       let buffer = "";
 
       const processEvent = (event) => {
@@ -372,9 +375,12 @@ export function transformCreateResponseStreamToSSE(responseStream, model) {
         } catch {}
       }
     },
-    cancel() {
+    cancel(reason) {
+      // The upstream stream is locked to our reader, so cancel through it;
+      // responseStream.cancel() would reject and leave the upstream body open.
       try {
-        responseStream.cancel();
+        const pending = reader ? reader.cancel(reason) : responseStream.cancel(reason);
+        pending?.catch?.(() => {});
       } catch {}
     }
   });
