@@ -806,9 +806,10 @@ export default function TokenSaverClient() {
               </a>
             </p>
             <p className="text-sm text-text-muted">
-              Replaces the built-in security-policy paragraphs with REA
-              reverse-engineering guidance and injects it into requests that
-              carry none
+              Strips the built-in security-policy paragraphs from CLI system
+              prompts and adds REA reverse-engineering guidance to every
+              request, for every API key. Clients can opt out per request with
+              the <code>x-9router-token-saver: off</code> header.
             </p>
           </div>
           <Toggle
