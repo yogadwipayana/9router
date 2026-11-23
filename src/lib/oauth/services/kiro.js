@@ -361,6 +361,8 @@ export class KiroService {
               "Authorization": `Bearer ${trimmed}`,
               "TokenType": "API_KEY",
               "Accept": "application/json",
+              // Same Kiro IDE identity as the usage call on this host (#5613).
+              ...buildKiroIdentityHeaders({ apiKey: trimmed }),
             },
           }
         );

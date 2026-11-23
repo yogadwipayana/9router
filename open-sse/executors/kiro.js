@@ -487,7 +487,9 @@ export class KiroExecutor extends BaseExecutor {
 
   async executeCreateResponse(args) {
     const { model, body, credentials, signal, log, proxyOptions = null } = args;
-    const region = (credentials?.providerSpecificData?.region || "us-east-1").trim() || "us-east-1";
+    // Same profileArn-aware region as generateAssistantResponse; the URL builder
+    // still allow-lists it against the runtime regions.
+    const region = this.resolveRegion(credentials);
     const url = buildKiroCreateResponseUrl(region);
     const crBody = buildKiroCreateResponseBody({ body, credentials, model });
     const headers = buildKiroCreateResponseHeaders({ credentials, body });
