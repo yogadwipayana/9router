@@ -50,6 +50,8 @@ const nextConfig = {
   },
   env: {},
   experimental: {
+    // Policy for `next upgrade --agent` and the dev/build upgrade reminders.
+    agentUpgrade: "security",
     // #1529/#1572: LLM clients can send long context or base64 image payloads through /v1 rewrites.
     proxyClientMaxBodySize,
     // Cache fetch responses across HMR refreshes for faster dev reloads.
