@@ -378,8 +378,14 @@ export async function refreshKiroToken(refreshToken, providerSpecificData, log, 
 
       if (clientId && clientSecret) {
         const isIDC = authMethod === "idc";
-        const endpoint = isIDC && region
-          ? `https://oidc.${region}.amazonaws.com/token`
+        // The stored region is spliced into the hostname that receives the
+        // client secret and refresh token, so only a real AWS region shape may
+        // reach it (same rule the login flow enforces).
+        const idcRegion = typeof region === "string" && /^[a-z]{2}-[a-z]+-\d{1,2}$/.test(region.trim())
+          ? region.trim()
+          : "";
+        const endpoint = isIDC && idcRegion
+          ? `https://oidc.${idcRegion}.amazonaws.com/token`
           : "https://oidc.us-east-1.amazonaws.com/token";
 
         const response = await proxyAwareFetch(endpoint, {
