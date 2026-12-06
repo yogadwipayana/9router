@@ -940,7 +940,15 @@ export async function buildModelManagementCatalog() {
     const providerModels = PROVIDER_MODELS[staticAlias] || [];
     const providerInfo = AI_PROVIDERS[providerId] || {};
     const providerDisabled = !isProviderEnabled(enabledProviders, outputAlias, staticAlias, providerId);
-    const enabledModels = conn?.providerSpecificData?.enabledModels;
+    let enabledModels = conn?.providerSpecificData?.enabledModels;
+    // Same pooling as the /v1 list: this loop keeps only the first connection
+    // per alias, so deployments pooled on later Azure connections would never
+    // show up here to be enabled.
+    if (providerId === "azure") {
+      const pooledModels = connections.filter((connection) => connection.provider === providerId)
+        .flatMap((connection) => getAzureDeploymentPool(connection.providerSpecificData));
+      enabledModels = [...(Array.isArray(enabledModels) ? enabledModels : []), ...pooledModels];
+    }
     const hasExplicitEnabledModels = Array.isArray(enabledModels) && enabledModels.length > 0;
     const isCompatibleProvider =
       isOpenAICompatibleProvider(providerId) || isAnthropicCompatibleProvider(providerId);
