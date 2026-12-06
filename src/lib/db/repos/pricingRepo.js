@@ -130,7 +130,17 @@ export async function getPricingForModel(provider, model) {
     }
   }
 
-  return constPricing.getPricingForModel(provider, model);
+  const { getPricingForModel: resolveConst, PROVIDER_PRICING, isFreeModel } = constPricing;
+  // A hand-written gateway price and a free namespace stay authoritative; next
+  // comes the list price synced daily from models.dev, so a price change upstream
+  // needs no code change; the static tables remain the fallback.
+  if (provider && PROVIDER_PRICING[provider]?.[model]) return PROVIDER_PRICING[provider][model];
+  if (!isFreeModel(model)) {
+    const { getCatalogPricing } = await import("open-sse/providers/catalogOverride.js");
+    const synced = getCatalogPricing(provider, model);
+    if (synced) return synced;
+  }
+  return resolveConst(provider, model);
 }
 
 // Atomic merge — per-(provider, model) read-modify-write
