@@ -526,5 +526,7 @@ export function calculateCostFromTokens(tokens, pricing) {
     cost += oneHour * ((rates.cache_creation_1h || rates.input * 2) / 1000000);
   }
 
-  return cost;
+  // Budgets compare `spent >= budget`: one NaN or negative cost would poison the
+  // running total and switch the check off for good, so never return one.
+  return Number.isFinite(cost) && cost > 0 ? cost : 0;
 }

@@ -79,19 +79,26 @@ function slim(catalog) {
 
 // models.dev cost (USD per 1M tokens) -> our pricing shape. A "context" tier
 // (e.g. Claude Haiku 5.5 above 100K prompt tokens) becomes long_context.
+// These prices now drive billing and the owner/temp-key budget checks
+// (`spent >= budget`), which a NaN or negative cost silently disables. Accept
+// only finite, non-negative per-1M rates below a sanity ceiling.
+const MAX_RATE_PER_1M = 100_000;
+const isRate = (v) => Number.isFinite(v) && v >= 0 && v <= MAX_RATE_PER_1M;
+
 export function toPricing(cost) {
   if (!cost || typeof cost !== "object") return null;
   const { input, output } = cost;
-  if (!(Number.isFinite(input) && Number.isFinite(output))) return null;
+  if (!(isRate(input) && isRate(output))) return null;
   const rates = (c) => {
-    const r = { input: c.input, output: c.output, reasoning: c.reasoning ?? c.output };
-    if (Number.isFinite(c.cache_read)) r.cached = c.cache_read;
-    if (Number.isFinite(c.cache_write)) r.cache_creation = c.cache_write;
+    const r = { input: c.input, output: c.output, reasoning: isRate(c.reasoning) ? c.reasoning : c.output };
+    if (isRate(c.cache_read)) r.cached = c.cache_read;
+    if (isRate(c.cache_write)) r.cache_creation = c.cache_write;
     return r;
   };
   const pricing = rates(cost);
-  const tier = (cost.tiers || []).find((t) => t?.tier?.type === "context" && Number.isFinite(t.tier.size)
-    && Number.isFinite(t.input) && Number.isFinite(t.output));
+  const tier = (Array.isArray(cost.tiers) ? cost.tiers : []).find((t) => t?.tier?.type === "context"
+    && Number.isFinite(t.tier.size) && t.tier.size > 0
+    && isRate(t.input) && isRate(t.output));
   if (tier) pricing.long_context = { threshold: tier.tier.size, ...rates(tier) };
   return pricing;
 }
