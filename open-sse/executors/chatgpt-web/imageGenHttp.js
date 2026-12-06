@@ -233,12 +233,47 @@ async function pollConversationImages(ctx, conversationId, initial, { signal, lo
   throw new ChatGptWebImageError("ChatGPT image generation timed out", 504);
 }
 
+// The download URL comes back from the upstream response, so the account's
+// Bearer token, session cookie and sentinel headers go only to the ChatGPT
+// origin or OpenAI-owned hosts; anything else (a CDN or blob store) is fetched
+// bare. Redirects are followed by hand so each hop gets the same check.
+const MAX_DOWNLOAD_BYTES = 32 * 1024 * 1024;
+const MAX_DOWNLOAD_REDIRECTS = 3;
+const OPENAI_HOST_SUFFIXES = ["chatgpt.com", "openai.com", "oaiusercontent.com"];
+
+function isAuthHost(target, baseUrl) {
+  try {
+    const u = new URL(target);
+    if (u.protocol !== "https:") return false;
+    if (baseUrl && u.origin === new URL(baseUrl).origin) return true;
+    return OPENAI_HOST_SUFFIXES.some((s) => u.hostname === s || u.hostname.endsWith(`.${s}`));
+  } catch {
+    return false;
+  }
+}
+
 // chatgpt.com requires auth on the file URL itself — a bare fetch gets 403.
-async function downloadUrl(url, signal, headers) {
-  const res = await fetchWithTimeout(url, { headers }, DOWNLOAD_TIMEOUT_MS, signal);
+async function downloadUrl(url, signal, headers, baseUrl) {
+  let current;
+  try {
+    current = new URL(url, baseUrl).toString();
+  } catch {
+    return null;
+  }
+  let res;
+  for (let hop = 0; ; hop++) {
+    const hopHeaders = isAuthHost(current, baseUrl) ? headers : { Accept: headers?.Accept || "*/*" };
+    res = await fetchWithTimeout(current, { headers: hopHeaders, redirect: "manual" }, DOWNLOAD_TIMEOUT_MS, signal);
+    const location = res.status >= 300 && res.status < 400 ? res.headers.get("location") : null;
+    if (!location) break;
+    if (hop >= MAX_DOWNLOAD_REDIRECTS) return null;
+    current = new URL(location, current).toString();
+  }
   if (!res.ok) return null;
+  const declared = Number(res.headers.get("content-length"));
+  if (Number.isFinite(declared) && declared > MAX_DOWNLOAD_BYTES) return null;
   const buffer = Buffer.from(await res.arrayBuffer());
-  if (!buffer.length) return null;
+  if (!buffer.length || buffer.length > MAX_DOWNLOAD_BYTES) return null;
   return {
     b64: buffer.toString("base64"),
     mime: (res.headers.get("content-type") || "image/png").split(";")[0],
@@ -256,7 +291,7 @@ async function downloadGeneratedImage(ctx, conversationId, { fileIds, sedimentId
     const body = await res.json().catch(() => null);
     const url = body?.download_url || body?.url || "";
     if (!url) continue;
-    const media = await downloadUrl(url, signal, jsonHeaders);
+    const media = await downloadUrl(url, signal, jsonHeaders, ctx.baseUrl);
     if (media) return media;
   }
 
@@ -271,7 +306,7 @@ async function downloadGeneratedImage(ctx, conversationId, { fileIds, sedimentId
     const body = await res.json().catch(() => null);
     const url = body?.download_url || body?.url || "";
     if (!url) continue;
-    const media = await downloadUrl(url, signal, jsonHeaders);
+    const media = await downloadUrl(url, signal, jsonHeaders, ctx.baseUrl);
     if (media) return media;
   }
 
