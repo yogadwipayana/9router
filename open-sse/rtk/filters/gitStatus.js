@@ -8,6 +8,7 @@
 //   ? Untracked: N files
 //   conflicts: N files
 //   clean — nothing to commit
+import { trimTrailingNewlines } from "../text.js";
 export function gitStatus(input) {
   const lines = input.split("\n");
   if (lines.length === 0 || (lines.length === 1 && !lines[0].trim())) {
@@ -123,7 +124,7 @@ export function gitStatus(input) {
     out += "clean — nothing to commit\n";
   }
 
-  return out.replace(/\n+$/, "");
+  return trimTrailingNewlines(out);
 }
 
 gitStatus.filterName = "git-status";

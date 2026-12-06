@@ -1,6 +1,7 @@
 // Compact "Result of search in '...' (total N files):\n- path\n- path" output
 // (Cursor Glob tool). Groups by parent dir like find, shows basenames.
 import { SEARCH_LIST_PER_DIR_MAX, SEARCH_LIST_TOTAL_DIR_MAX } from "../constants.js";
+import { trimTrailingNewlines } from "../text.js";
 
 const HEADER_RE = /^Result of search in '[^']*' \(total (\d+) files?\):/;
 
@@ -45,7 +46,7 @@ export function searchList(input) {
     out += `+${dirs.length - SEARCH_LIST_TOTAL_DIR_MAX} more dirs\n`;
   }
 
-  return out.replace(/\n+$/, "");
+  return trimTrailingNewlines(out);
 }
 
 searchList.filterName = "search-list";

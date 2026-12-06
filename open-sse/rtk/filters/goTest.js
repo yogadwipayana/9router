@@ -1,6 +1,7 @@
 // go test -json: keep the summary and every output line of a failed test
 // verbatim. Upstream keeps at most 5 lines per failure and truncates them;
 // this port never truncates failure output.
+import { trimTrailingNewlines } from "../text.js";
 const TEST_ACTIONS = new Set(["run", "pause", "cont", "pass", "bench", "fail", "output", "skip", "start", "build-output", "build-fail"]);
 
 function parseEvent(line) {
@@ -153,10 +154,10 @@ export function goTest(input) {
     }
   }
 
-  const residualText = residual.join("\n").replace(/\n+$/, "");
+  const residualText = trimTrailingNewlines(residual.join("\n"));
   if (residualText.trim()) out.push(`\n${residualText}`);
 
-  return out.join("\n").replace(/\n+$/, "");
+  return trimTrailingNewlines(out.join("\n"));
 }
 
 function compactPackage(name) {

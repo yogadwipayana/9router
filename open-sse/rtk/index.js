@@ -7,7 +7,10 @@ import { safeApply } from "./applyFilter.js";
 // Upstream normalize stage: remove bytes that were never displayed (ANSI
 // styling, \r progress redraws, trailing blanks). Every transform is inert.
 const RE_ANSI_CSI = /\x1b\[[0-?]*[ -/]*[@-~]/g;
-const RE_ANSI_OSC = /\x1b\][\s\S]*?(?:\x07|\x1b\\)/g;
+// The body stops at the next ESC/BEL instead of a lazy `[\s\S]*?`: on a run of
+// unterminated "ESC ]" introducers the lazy form rescans to the end of the
+// text from every one of them (quadratic on attacker-sized tool output).
+const RE_ANSI_OSC = /\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g;
 
 // Upstream exempts Read results from every lossy transform: changing the
 // model's view of bytes on disk makes a later Edit's old_string miss.

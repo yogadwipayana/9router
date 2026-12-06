@@ -5,6 +5,7 @@
 //   - `npm warn` / `yarn warn` beyond the first NPM_WARN_KEEP → one count line
 //   - runs of blank lines → a single blank line
 // Unrecognized lines (test failures, stack traces, assertion diffs…) are never dropped.
+import { trimTrailingNewlines } from "../text.js";
 
 const DEPRECATION_KEEP = 3;
 const NPM_WARN_KEEP = 5;
@@ -86,7 +87,7 @@ export function buildOutput(input) {
     out[npmWarnSlot] = `... +${npmWarnings - NPM_WARN_KEEP} more warnings`;
   }
 
-  const result = out.join("\n").replace(/\n+$/, "");
+  const result = trimTrailingNewlines(out.join("\n"));
   return result || input;
 }
 
