@@ -55,6 +55,11 @@ export {
   getTempApiKeys, createTempApiKey, deleteTempApiKey, deleteTempApiKeys,
 } from "./repos/tempApiKeysRepo.js";
 
+// Model keys (model allow list + total-token limit, Postgres-only)
+export {
+  getModelApiKeys, createModelApiKey, deleteModelApiKey, deleteModelApiKeys,
+} from "./repos/modelApiKeysRepo.js";
+
 // Aliases (model + custom + mitm)
 export {
   getModelAliases, setModelAlias, deleteModelAlias,

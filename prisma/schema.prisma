@@ -157,6 +157,48 @@ model TempApiKey {
   @@map("tempApiKeys")
 }
 
+// Standalone keys locked to an allow list of models/combos, limited by total
+// tokens and by a lifetime that starts on first use. Created by
+// prisma/manual/add-model-api-keys.sql (migrate history is broken).
+model ModelApiKey {
+  id              String  @id
+  key             String  @unique
+  name            String?
+  tokenLimit      BigInt
+  tokensUsed      BigInt  @default(0)
+  requestCount    Int     @default(0)
+  allowModels     String
+  durationSeconds Int
+  firstUsedAt     String?
+  expiresAt       String?
+  isActive        Int?    @default(1)
+  note            String?
+  createdAt       String
+  updatedAt       String
+
+  @@index([key], map: "idx_mak_key")
+  @@map("modelApiKeys")
+}
+
+model ModelKeyUsageHistory {
+  id               Int     @id @default(autoincrement())
+  modelKeyId       String
+  timestamp        String
+  provider         String?
+  model            String?
+  endpoint         String?
+  promptTokens     Int?    @default(0)
+  completionTokens Int?    @default(0)
+  totalTokens      BigInt? @default(0)
+  cost             Float?  @default(0)
+  status           String?
+  tokens           String?
+
+  @@index([modelKeyId], map: "idx_mkuh_key")
+  @@index([timestamp], map: "idx_mkuh_ts")
+  @@map("modelKeyUsageHistory")
+}
+
 model TempUsageHistory {
   id               Int     @id @default(autoincrement())
   tempKeyId        String

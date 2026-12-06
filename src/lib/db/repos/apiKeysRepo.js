@@ -50,6 +50,10 @@ export async function getApiKeyAccessState(key) {
       const { getTempApiKeyAccessState } = await import("./tempApiKeysRepo.js");
       const tempState = await getTempApiKeyAccessState(key);
       if (tempState) return tempState;
+      // …or a model key (model allow list + total-token limit).
+      const { getModelApiKeyAccessState } = await import("./modelApiKeysRepo.js");
+      const modelState = await getModelApiKeyAccessState(key);
+      if (modelState) return modelState;
       return { valid: false, reason: "not_found" };
     }
     if (apiKey.isActive === false) return { valid: false, reason: "key_paused", apiKey };

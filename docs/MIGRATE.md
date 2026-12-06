@@ -120,4 +120,6 @@ npx prisma db execute --file prisma/manual/add-temp-api-keys.sql
 
 npx prisma db execute --file prisma/manual/add-voucher-kind.sql
 
+npx prisma db execute --file prisma/manual/add-model-api-keys.sql
+
 npx prisma generate

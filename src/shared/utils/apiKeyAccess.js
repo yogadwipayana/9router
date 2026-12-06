@@ -17,11 +17,19 @@ export function formatApiKeyAccessError(state, options = {}) {
   if (state?.reason === "temp_expired") return "This temporary API key has expired";
   if (state?.reason === "temp_disabled") return "This temporary API key is disabled";
 
+  if (state?.reason === "model_key_exhausted") {
+    const limit = Number(state.modelKey?.tokenLimit || 0).toLocaleString("en-US");
+    return `This API key has reached its ${limit}-token limit`;
+  }
+  if (state?.reason === "model_key_expired") return "This API key has expired";
+  if (state?.reason === "model_key_disabled") return "This API key is disabled";
+
   return fallback;
 }
 
 export function getApiKeyAccessStatus(state) {
   if (state?.reason === "owner_budget_exhausted") return 403;
   if (state?.reason === "temp_exhausted" || state?.reason === "temp_expired") return 403;
+  if (state?.reason === "model_key_exhausted" || state?.reason === "model_key_expired") return 403;
   return 401;
 }

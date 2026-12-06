@@ -18,6 +18,7 @@ export {
   getVouchers, getVoucherByCode, createVoucher, deleteVoucher, deleteVouchers, redeemVoucher,
   claimVoucher, releaseVoucher, VOUCHER_KINDS,
   getTempApiKeys, createTempApiKey, deleteTempApiKey, deleteTempApiKeys,
+  getModelApiKeys, createModelApiKey, deleteModelApiKey, deleteModelApiKeys,
   getModelAliases, setModelAlias, deleteModelAlias,
   getCustomModels, addCustomModel, deleteCustomModel,
   getMitmAlias, setMitmAliasAll,

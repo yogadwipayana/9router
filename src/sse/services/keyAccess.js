@@ -2,7 +2,9 @@
 //
 // Two modes per key: UNRESTRICTED (default — exactly today's behaviour) or
 // RESTRICTED, where the key may call ONLY the combos and models in its allow
-// list. No wildcards, no deny mode. Matching is exact and case-insensitive, on
+// list. No wildcards (one exception: a MODEL key whose list is the single "*"
+// entry may call any model — see MODEL_KEY_ALLOW_ALL), no deny mode. Matching
+// is exact and case-insensitive, on
 // RESOLVED identities, so every spelling that routes to the same target is
 // treated the same and no spelling can route somewhere the list does not name:
 //
@@ -23,9 +25,11 @@
 // The check runs before any credential lookup, so a denied request never
 // touches a provider account.
 import { getApiKeyByKey } from "@/lib/db/repos/apiKeysRepo.js";
+import { getModelApiKeyByKey } from "@/lib/db/repos/modelApiKeysRepo.js";
 import { getCombos } from "@/lib/db/repos/combosRepo.js";
 import { getModelInfo, getComboModels } from "./model.js";
 import { resolveProviderId } from "@/shared/constants/providers.js";
+import { isModelKeyAllowAll } from "@/shared/utils/modelKey.js";
 import {
   KEY_ACCESS_COMBO_OWNER,
   KEY_ACCESS_PROVIDER_AS_MODEL_KINDS,
@@ -71,11 +75,34 @@ export async function getKeyAccessContext(request) {
   const apiKey = extractClientApiKey(request);
   if (!apiKey) return null;
   const record = await getApiKeyByKey(apiKey);
-  if (!record?.access?.restricted) return null;
+  if (record) {
+    if (!record.access?.restricted) return null;
+    return {
+      keyId: record.id,
+      keyName: record.name || record.id,
+      allow: record.access.allow || [],
+      _sets: null,
+    };
+  }
+
+  // Not a dashboard key: it may be a model key, which is ALWAYS restricted to
+  // its allow list. Fail closed — if the lookup errors we cannot tell whether
+  // this is a model key, so the request may call nothing rather than anything.
+  let modelKey;
+  try {
+    modelKey = await getModelApiKeyByKey(apiKey);
+  } catch (err) {
+    log.warn("AUTH", `key-access: model-key lookup failed (${err?.code || err?.message || err}); denying`);
+    return { keyId: null, keyName: "unverified key", allow: [], _sets: null };
+  }
+  if (!modelKey) return null;
+  // The model-key-only wildcard: any model, still bound by the key's token
+  // limit and lifetime (enforced when the key is authenticated, not here).
+  if (isModelKeyAllowAll(modelKey.allowModels)) return null;
   return {
-    keyId: record.id,
-    keyName: record.name || record.id,
-    allow: record.access.allow || [],
+    keyId: modelKey.id,
+    keyName: modelKey.name ? `Model: ${modelKey.name}` : modelKey.id,
+    allow: modelKey.allowModels,
     _sets: null,
   };
 }

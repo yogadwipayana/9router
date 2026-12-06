@@ -283,6 +283,22 @@ async function getApiKeyMapCached() {
           };
         }
       } catch {}
+
+      // Model keys: same idea, labelled "Model: <name>".
+      try {
+        const { getModelApiKeys } = await import("./modelApiKeysRepo.js");
+        const modelKeys = await getModelApiKeys();
+        for (const m of modelKeys) {
+          if (!m.key) continue;
+          map[m.key.trim()] = {
+            name: m.name ? `Model: ${m.name}` : null,
+            id: m.id,
+            createdAt: m.createdAt,
+            owner: null,
+            isModelKey: true,
+          };
+        }
+      } catch {}
     }
 
     apiKeyCache.map = map;
@@ -602,6 +618,14 @@ export async function saveRequestUsage(entry) {
           }
         } catch (e) {
           console.error("Failed to record temp key usage:", e?.message || e);
+        }
+
+        // Model key token metering (total tokens incl. cache). Best-effort.
+        try {
+          const { recordModelKeyUsage } = await import("./modelApiKeysRepo.js");
+          await recordModelKeyUsage(entry);
+        } catch (e) {
+          console.error("Failed to record model key usage:", e?.message || e);
         }
       }
 

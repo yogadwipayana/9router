@@ -44,6 +44,7 @@ const adminItems = [
   { href: "/dashboard/voucher", label: "Voucher", icon: "confirmation_number" },
   { href: "/dashboard/balance", label: "Balance", icon: "account_balance_wallet" },
   { href: "/dashboard/temp-key", label: "Temp", icon: "timer" },
+  { href: "/dashboard/model-key", label: "Model Key", icon: "token" },
 ];
 
 export default function Sidebar({ onClose }) {
