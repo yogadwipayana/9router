@@ -216,8 +216,12 @@ function isTrustedOrigin(rawUrl, trustedOrigins) {
 // from the public-only rule; every other hop — including a redirect out of a
 // trusted origin — still goes through the full guard.
 export async function fetchPublic(url, init = {}, { maxRedirects = 5, trustedOrigins = [] } = {}) {
+  // A hop is exempt only while the chain has stayed inside trusted origins: a
+  // public host must not be able to 30x its way into the internal endpoint.
+  let chainTrusted = true;
   const assertAllowed = async (target) => {
-    if (!isTrustedOrigin(target, trustedOrigins)) await assertPublicUrlResolved(target);
+    chainTrusted = chainTrusted && isTrustedOrigin(target, trustedOrigins);
+    if (!chainTrusted) await assertPublicUrlResolved(target);
   };
   await assertAllowed(url);
   let currentUrl = url;

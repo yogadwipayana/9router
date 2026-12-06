@@ -111,10 +111,12 @@ async function tryDedicatedProvider({ provider, providerConfig, body, credential
 
   try {
     // The provider's own endpoint is admin-configured and may be internal
-    // (self-hosted SearXNG on loopback / a private Docker network). Client
-    // overrides and every redirect still go through the SSRF guard.
+    // (self-hosted SearXNG on loopback / a private Docker network). A request
+    // that carries its own provider_options.baseUrl gets no exemption even when
+    // it names that same origin, and redirects from outside it are guarded.
+    const clientOverride = typeof body.provider_options?.baseUrl === "string" && body.provider_options.baseUrl.trim() !== "";
     const resp = await fetchPublic(url, { ...init, headers: sanitizeHeaders(init.headers), signal: controller.signal }, {
-      trustedOrigins: configuredOrigin(providerConfig),
+      trustedOrigins: clientOverride ? [] : configuredOrigin(providerConfig),
     });
     clearTimeout(timer);
     if (!resp.ok) {

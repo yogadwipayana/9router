@@ -76,6 +76,14 @@ export function getProviderSetting(params, key) {
  * @returns {string}
  */
 export function resolveBaseUrl(config, params) {
+  // A request-supplied provider_options.baseUrl would receive the stored vendor
+  // key (X-API-Key / Bearer) that every keyed builder attaches, so a caller
+  // could have it sent to any public host. Honor it only on no-auth lanes
+  // (e.g. SearXNG); keyed lanes keep the connection's or registry's endpoint.
+  const fromRequest = params.providerOptions?.baseUrl;
+  if (params.token && typeof fromRequest === "string" && fromRequest.trim()) {
+    throw new Error("provider_options.baseUrl is not allowed for providers that use stored credentials");
+  }
   const override = getProviderSetting(params, "baseUrl");
   if (override) {
     // SSRF guard: client-supplied base URLs must be public http(s) only.
