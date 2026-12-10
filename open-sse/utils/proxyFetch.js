@@ -7,6 +7,7 @@ import {
   STALE_SOCKET_ERROR_SUBSTRINGS,
   resolveKeepAliveTimeouts,
   isFreshSocketReplayEnabled,
+  STALE_SOCKET_REPLAY_WINDOW_MS,
 } from "../config/runtimeConfig.js";
 import { dbg } from "./debugLog.js";
 import { ensureClaudeCliVersion, applyClaudeCliVersion } from "./claudeCliVersion.js";
@@ -396,6 +397,7 @@ function isBodyReplaySafe(body) {
 }
 
 async function fetchWithTlsFallback(url, options, proxyUrl, forceFreshSocket = false) {
+  const startedAt = Date.now();
   try {
     // Protocol adapters may need Node's HTTP/1 transport on the direct path.
     // Keep proxy/no-proxy resolution and strict-proxy enforcement here.
@@ -416,7 +418,8 @@ async function fetchWithTlsFallback(url, options, proxyUrl, forceFreshSocket = f
 
     // Stale keep-alive recovery: a pooled socket (direct, or a CONNECT tunnel through the
     // proxy) died before returning headers. Replay once on the fresh-socket dispatcher
-    // instead of waiting out the connect timeout.
+    // instead of waiting out the connect timeout. Only a fast failure is replayed: a late
+    // one means the upstream probably already has the request (see STALE_SOCKET_REPLAY_WINDOW_MS).
     if (
       !forceFreshSocket
       && !options.directFetch
@@ -424,6 +427,7 @@ async function fetchWithTlsFallback(url, options, proxyUrl, forceFreshSocket = f
       && isBodyReplaySafe(options.body)
       && isFreshSocketReplayEnabled()
       && isStaleSocketError(err)
+      && Date.now() - startedAt <= STALE_SOCKET_REPLAY_WINDOW_MS
     ) {
       dbg("FETCH", `stale keep-alive socket (${err.cause?.code || err.code || err.message}), retrying on fresh socket: ${url}`);
       return await fetchWithTlsFallback(url, options, proxyUrl, true);

@@ -86,6 +86,12 @@ export function resolveKeepAliveTimeouts() {
 
 // Escape hatch: FETCH_FRESH_RETRY=off disables the transport-level replay, leaving only the
 // executor's own retry path (which still forces a fresh socket). Defaults to on.
+// A stale pooled socket fails as soon as the request is written to it. A reset or
+// headers timeout that arrives later means the request most likely reached the
+// upstream (a long non-streaming generation, a proxy dropping a busy tunnel), so
+// replaying it would run - and bill - the same POST twice. Env: FETCH_FRESH_RETRY_WINDOW_MS.
+export const STALE_SOCKET_REPLAY_WINDOW_MS = envMs("FETCH_FRESH_RETRY_WINDOW_MS", 5 * 1000);
+
 export function isFreshSocketReplayEnabled() {
   const raw = String(process.env.FETCH_FRESH_RETRY ?? "").trim().toLowerCase();
   return !(raw === "off" || raw === "0" || raw === "false" || raw === "no");
