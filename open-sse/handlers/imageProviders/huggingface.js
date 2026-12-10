@@ -15,7 +15,7 @@
 //
 // The legacy `api-inference.huggingface.co` host is gone (DNS ENOTFOUND) and is
 // deliberately not referenced anywhere here.
-import { nowSec, urlToBase64 } from "./_base.js";
+import { nowSec, urlToBase64, clientUrlToBase64 } from "./_base.js";
 import { PROVIDER_MEDIA } from "../../providers/index.js";
 
 const imageConfig = () => PROVIDER_MEDIA["huggingface"]?.imageConfig || {};
@@ -55,7 +55,7 @@ function sourceRefs(body) {
 
 // The legacy image-to-image payload wants raw base64 — not a data URL, not a URL.
 async function rawBase64(value) {
-  if (/^https?:\/\//i.test(value)) return await urlToBase64(value);
+  if (/^https?:\/\//i.test(value)) return await clientUrlToBase64(value);
   const match = /^data:image\/[^;]+;base64,(.+)$/i.exec(value);
   return match ? match[1] : value;
 }

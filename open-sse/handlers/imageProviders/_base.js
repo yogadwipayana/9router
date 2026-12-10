@@ -1,5 +1,7 @@
 // Shared helpers for image provider adapters
 
+import { fetchPublic } from "../../../src/shared/utils/ssrfGuard.js";
+
 export const POLL_INTERVAL_MS = 1500;
 export const POLL_TIMEOUT_MS = 120000;
 
@@ -24,6 +26,45 @@ export async function urlToBase64(url) {
   if (!res.ok) throw new Error(`Failed to fetch image: ${res.status}`);
   const buf = await res.arrayBuffer();
   return Buffer.from(buf).toString("base64");
+}
+
+const CLIENT_IMAGE_MAX_BYTES = 20 * 1024 * 1024;
+const CLIENT_IMAGE_TIMEOUT_MS = 30 * 1000;
+
+// Fetch a URL the CLIENT supplied (an image-to-image source) → base64. Unlike
+// urlToBase64 (provider-returned URLs, which may point at a self-hosted endpoint),
+// the target here is caller-chosen: public hosts only with every redirect re-checked,
+// a bounded download and a timeout.
+export async function clientUrlToBase64(url) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), CLIENT_IMAGE_TIMEOUT_MS);
+  try {
+    const res = await fetchPublic(url, { signal: controller.signal });
+    if (!res.ok) throw new Error(`Failed to fetch image: ${res.status}`);
+    const tooLarge = () => new Error(`Failed to fetch image: larger than ${CLIENT_IMAGE_MAX_BYTES} bytes`);
+    const declared = Number(res.headers.get("content-length"));
+    if (Number.isFinite(declared) && declared > CLIENT_IMAGE_MAX_BYTES) {
+      await res.body?.cancel?.().catch(() => {});
+      throw tooLarge();
+    }
+    if (!res.body) return "";
+    const chunks = [];
+    let total = 0;
+    const reader = res.body.getReader();
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      total += value.byteLength;
+      if (total > CLIENT_IMAGE_MAX_BYTES) {
+        await reader.cancel().catch(() => {});
+        throw tooLarge();
+      }
+      chunks.push(Buffer.from(value));
+    }
+    return Buffer.concat(chunks).toString("base64");
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 export function nowSec() {
