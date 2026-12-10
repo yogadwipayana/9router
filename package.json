@@ -1,6 +1,6 @@
 {
   "name": "9router-app",
-  "version": "0.5.128",
+  "version": "0.5.131",
   "description": "9Router web dashboard",
   "private": true,
   "engines": {
@@ -80,7 +80,7 @@
     "postcss": "^8.5.6",
     "prisma": "^7.8.0",
     "tailwindcss": "^4",
-    "wreq-js": "^3.2.0"
+    "wreq-js": "^3.3.0"
   },
   "trustedDependencies": [
     "unrs-resolver"
