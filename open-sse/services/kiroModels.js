@@ -52,7 +52,9 @@ function stripSyntheticSuffixes(id) {
 function regionFromProfileArn(profileArn) {
   if (!profileArn || typeof profileArn !== "string") return DEFAULT_REGION;
   const parts = profileArn.split(":");
-  if (parts.length >= 4 && parts[3]) return parts[3];
+  // The region is spliced into the catalog host that receives the Bearer token;
+  // only a well-formed AWS region may get there (same rule as the executor).
+  if (parts.length >= 4 && REGION_RE.test(parts[3])) return parts[3];
   return DEFAULT_REGION;
 }
 
