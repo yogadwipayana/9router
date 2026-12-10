@@ -23,8 +23,13 @@ let totalChars = 0;
 
 // Anthropic echoes the dated snapshot while the request may carry the alias, a "(level)"
 // thinking suffix or a "[1m]" context suffix; all name the same model.
+// The model id is the client's string and this runs once per thinking block; the
+// suffix regex below backtracks quadratically on long whitespace runs (200 KB ≈ 15 s
+// of blocked event loop). No real model id comes close to this bound.
+const MAX_MODEL_ID_CHARS = 256;
+
 function normalizeModel(model) {
-  if (typeof model !== "string") return "";
+  if (typeof model !== "string" || model.length > MAX_MODEL_ID_CHARS) return "";
   const leaf = model.trim().toLowerCase().split("/").pop();
   return leaf.replace(/\s*(\([^()]*\)|\[[^\[\]]*\])\s*$/, "").replace(/-\d{8}$/, "");
 }
