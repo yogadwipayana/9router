@@ -185,7 +185,7 @@ function safeProxyHost(proxyUrl) {
  * Transport adapters (wreq-js is native code) may echo the proxy URL they were
  * handed; that message is rethrown and logged, so credentials must not ride it.
  */
-function redactUrlCredentials(message) {
+export function redactUrlCredentials(message) {
   // Greedy up to the LAST "@" before the host so a raw "@" inside the password
   // cannot leave a tail of it behind.
   return String(message ?? "").replace(/(\/\/)[^\s/]+@/g, "$1***@");
@@ -528,7 +528,14 @@ export async function proxyAwareFetch(url, options = {}, proxyOptions = null) {
   // keep the undici path below.
   if (proxyUrl && options?.directFetch?.proxyCapable === true) {
     try {
-      const res = await options.directFetch(url, { ...options, proxyUrl, ...(forceFreshSocket ? { forceFreshSocket } : {}) }, proxyUrl);
+      // strictProxy travels with the call so an adapter's own fallback (e.g. the
+      // Claude TLS cert-error replay) keeps refusing to go direct.
+      const res = await options.directFetch(url, {
+        ...options,
+        proxyUrl,
+        ...(proxyOptions?.strictProxy === true ? { strictProxy: true } : {}),
+        ...(forceFreshSocket ? { forceFreshSocket } : {}),
+      }, proxyUrl);
       // Reported only after the adapter that holds the tunnel returned.
       const via = res?.headers?.get?.("x-9r-proxy-via");
       dbg("PROXY", `PROXY ROUTING VERIFIED | ${safeTargetHost(targetUrl)} | transport=adapter | proxy=${via || safeProxyHost(proxyUrl)} | status=${res?.status}`);

@@ -6,7 +6,7 @@ import { resolveOpenAICompatibleApiType } from "../services/provider.js";
 import { OAUTH_ENDPOINTS, buildKimiHeaders, NOUS_ATTRIBUTION } from "../config/appConstants.js";
 import { buildClineHeaders } from "../shared/clineAuth.js";
 import { buildKiroIdentityHeaders } from "../shared/kiroIdentity.js";
-import { proxyAwareFetch } from "../utils/proxyFetch.js";
+import { proxyAwareFetch, redactUrlCredentials } from "../utils/proxyFetch.js";
 import { injectReasoningContent } from "../utils/reasoningContentInjector.js";
 import { stripUnsupportedParams } from "../translator/concerns/paramSupport.js";
 import { extractClaudeSessionIdFromUserId, finalizeClaudeRequest, applyClaudeRequestHeaders, isOfficialAnthropicBase, needsClaudeIdentity, ensureClaudeAccountIdentity } from "../utils/claudeCloaking.js";
@@ -21,9 +21,11 @@ const CLAUDE_TLS_DIRECT_FETCH = Object.assign(
       return await claudeTlsFetch(url, options, proxyUrl);
     } catch (error) {
       if (!isClaudeTlsCertError(error)) throw error;
-      disableClaudeTls(error.message);
-      const { directFetch, proxyUrl: _proxyUrl, ...nativeOptions } = options;
-      return proxyAwareFetch(url, nativeOptions, proxyUrl ? { enabled: true, url: proxyUrl } : null);
+      disableClaudeTls(redactUrlCredentials(error.message));
+      const { directFetch, proxyUrl: _proxyUrl, strictProxy, ...nativeOptions } = options;
+      // Keep the connection's strict-proxy rule: without it a failed proxied
+      // replay silently falls back to a direct request from the server IP.
+      return proxyAwareFetch(url, nativeOptions, proxyUrl ? { enabled: true, url: proxyUrl, strictProxy: strictProxy === true } : null);
     }
   },
   { proxyCapable: true }
