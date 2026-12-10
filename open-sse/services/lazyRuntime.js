@@ -69,7 +69,9 @@ function npmInstall(pkg, version) {
     fs.writeFileSync(manifest, JSON.stringify({ name: "9router-runtime", private: true }, null, 2));
   }
   const npm = process.platform === "win32" ? "npm.cmd" : "npm";
-  const args = ["install", "--no-audit", "--no-fund", "--prefer-online", `${pkg}@${version}`];
+  // --ignore-scripts: these packages ship prebuilt binaries (napi optional deps) and
+  // need no lifecycle scripts, so a fetched tarball never runs code at install time.
+  const args = ["install", "--no-audit", "--no-fund", "--prefer-online", "--ignore-scripts", `${pkg}@${version}`];
   return new Promise((resolve) => {
     const child = spawn(npm, args, { cwd, stdio: ["ignore", "pipe", "pipe"], shell: process.platform === "win32" });
     let stderr = "";
@@ -79,16 +81,28 @@ function npmInstall(pkg, version) {
   });
 }
 
+// A failed install is remembered for a while: callers on the request path (the
+// Claude TLS warm-up runs on every Claude request) would otherwise spawn npm again
+// for each request while the registry is unreachable. A manual install into the
+// runtime dir is still picked up immediately (step 2 of load() runs first).
+const INSTALL_FAILURE_BACKOFF_MS = 5 * 60 * 1000;
+const installFailures = new Map(); // pkg -> { until, error }
+
 async function installIntoRuntime(pkg, version) {
   const dir = getRuntimeDir();
+  const failed = installFailures.get(pkg);
+  if (failed && Date.now() < failed.until) throw failed.error;
   const res = await npmInstall(pkg, version);
   if (!res.ok) {
     const reason = (res.stderr.match(/npm ERR! ?(.+)/) || [])[1] || res.stderr.split("\n").filter(Boolean).pop() || "unknown npm error";
-    throw new Error(
+    const error = new Error(
       `${pkg} is missing and the on-demand install failed (${String(reason).slice(0, 160)}) — ` +
       `install it manually: cd "${dir}" && npm install ${pkg}@${version}`
     );
+    installFailures.set(pkg, { until: Date.now() + INSTALL_FAILURE_BACKOFF_MS, error });
+    throw error;
   }
+  installFailures.delete(pkg);
 }
 
 const inflight = new Map();
