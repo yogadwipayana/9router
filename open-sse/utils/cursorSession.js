@@ -14,6 +14,7 @@ export const CURSOR_TOKEN_URL = "https://api2.cursor.sh/oauth/token";
 const SAFE_STORAGE_SALT = "saltysalt";
 const SAFE_STORAGE_ITERATIONS = 1003;
 const REFRESH_LEAD_MS = 60 * 1000;
+const REFRESH_TIMEOUT_MS = 30 * 1000;
 
 export function isEncryptedCursorSecret(value) {
   return typeof value === "string" && value.startsWith(CURSOR_SAFE_STORAGE_PREFIX);
@@ -110,7 +111,7 @@ export async function refreshCursorSession({
   tokenUrl = CURSOR_TOKEN_URL,
   fetchImpl = fetch,
   proxyOptions = null,
-  nowMs = Date.now,
+  nowMs = Date.now(),
 } = {}) {
   if (!refreshToken?.startsWith(CURSOR_SESSION_REFRESH_PREFIX)) return null;
   if (!isDpopPrivateJwk(dpopJwk)) return { error: "cursor_dpop_key_missing" };
@@ -125,6 +126,7 @@ export async function refreshCursorSession({
     method: "POST",
     headers: { "content-type": "application/json", DPoP: proof },
     body: JSON.stringify({ grant_type: "refresh_token", refresh_token: refreshToken }),
+    signal: AbortSignal.timeout(REFRESH_TIMEOUT_MS),
   });
   const body = await response.json().catch(() => ({}));
   if (!response.ok || typeof body.access_token !== "string" || !body.access_token) {

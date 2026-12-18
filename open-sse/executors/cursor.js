@@ -25,6 +25,8 @@ import { chatChunkSse, sseChunk } from "../utils/sse.js";
 import { FORMATS } from "../translator/formats.js";
 import { ROLE, OPENAI_BLOCK } from "../translator/schema/index.js";
 import { proxyAwareFetch, resolveConnectionProxyUrl } from "../utils/proxyFetch.js";
+import { proxyOptionsFromCredentials } from "../utils/credentialProxy.js";
+import { dedupRefresh } from "../services/tokenRefresh/dedup.js";
 import http from "http";
 import tls from "tls";
 import zlib from "zlib";
@@ -1594,16 +1596,13 @@ export class CursorExecutor extends BaseExecutor {
 
   async refreshCredentials(credentials, log) {
     const psd = credentials?.providerSpecificData || {};
-    const refreshed = await refreshCursorSession({
+    // The refresh token rotates: concurrent requests must share one refresh, or the
+    // losers would redeem a token that is already spent.
+    const refreshed = await dedupRefresh("cursor", credentials?.refreshToken, () => refreshCursorSession({
       refreshToken: credentials?.refreshToken,
       dpopJwk: psd.dpopJwk,
-      proxyOptions: psd.connectionProxyUrl ? {
-        connectionProxyEnabled: psd.connectionProxyEnabled !== false,
-        connectionProxyUrl: psd.connectionProxyUrl,
-        connectionNoProxy: psd.connectionNoProxy,
-        strictProxy: psd.strictProxy === true,
-      } : null,
-    });
+      proxyOptions: proxyOptionsFromCredentials(credentials),
+    }), log);
     if (!refreshed?.accessToken) {
       if (refreshed?.error) log?.warn?.("CURSOR", `session refresh failed: ${refreshed.error}`);
       return null;
