@@ -189,7 +189,11 @@ export function canonicalizeUsage(usage) {
   if (usage.cached_tokens === undefined &&
       (usage.cache_read_input_tokens !== undefined || usage.cache_creation_input_tokens !== undefined)) {
     cached = num(usage.cache_read_input_tokens);
-    prompt = prompt + cached + cacheCreation;
+    // claude-to-openai keeps both shapes: input_tokens excludes cache, prompt_tokens
+    // already includes it. Folding that one again would bill cache reads twice.
+    const alreadyFolded = usage.prompt_tokens !== undefined && usage.input_tokens !== undefined
+      && prompt === num(usage.input_tokens) + cached + cacheCreation;
+    if (!alreadyFolded) prompt = prompt + cached + cacheCreation;
   } else {
     // OpenAI/Gemini path (or already-canonical input): prompt already includes cached_tokens.
     // Mirror the cacheCreation fallback above: buildUsage() only ever emits the
