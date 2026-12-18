@@ -29,6 +29,7 @@ import { resolveOpencodeFreeModels } from "open-sse/services/opencodeModels.js";
 import { resolveMiniMaxModels } from "open-sse/services/minimaxModels.js";
 import { updateProviderCredentials } from "@/sse/services/tokenRefresh";
 import { resolveConnectionProxyConfig } from "@/lib/network/connectionProxy";
+import { createConnectionFetch } from "@/lib/network/connectionFetch.js";
 import { capabilitiesFromServiceKind, getCapabilitiesForModel, aggregateComboCapabilities } from "open-sse/providers/capabilities.js";
 import { getThinkingLevels } from "open-sse/providers/thinkingLevels.js";
 import { getAzureDeploymentPool } from "open-sse/providers/azureDeployment.js";
@@ -103,7 +104,7 @@ const LIVE_MODEL_RESOLVERS = {
   // Cached + time-bounded in the service: opencode is a no-auth free provider,
   // so every /v1/models call would otherwise fan out to opencode.ai.
   opencode: async () => resolveOpencodeFreeModels(),
-  minimax: (conn) => resolveMiniMaxModels(conn),
+  minimax: async (conn) => resolveMiniMaxModels(conn, await createConnectionFetch(conn)),
   kiro: async (conn) => {
     const result = await resolveKiroModels({
       accessToken: conn.accessToken,

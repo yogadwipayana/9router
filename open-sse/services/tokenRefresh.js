@@ -24,6 +24,7 @@ import {
   classifyOAuthRefreshError,
 } from "./tokenRefresh/providers.js";
 import { refreshGoogleAiPlanToken } from "./googleAiPlanAuth.js";
+import { proxyOptionsFromCredentials } from "../utils/credentialProxy.js";
 
 // Re-export all provider refresh functions (preserves public API for all consumers)
 export {
@@ -173,8 +174,8 @@ const REFRESH_HANDLERS = {
   "minimax-code-global": (c, log) => refreshMiniMaxCodeToken("minimax-code-global", c.refreshToken, log),
   nous: (c, log) => refreshNousToken(c.refreshToken, log),
   // Go and Zen share the OpenCode Console device grant + token pair.
-  "opencode-go": (c, log) => refreshOpencodeToken(c.refreshToken, log),
-  "opencode-zen": (c, log) => refreshOpencodeToken(c.refreshToken, log),
+  "opencode-go": (c, log) => refreshOpencodeToken(c.refreshToken, log, proxyOptionsFromCredentials(c)),
+  "opencode-zen": (c, log) => refreshOpencodeToken(c.refreshToken, log, proxyOptionsFromCredentials(c)),
   vertex: vertexRefreshHandler,
   "vertex-partner": vertexRefreshHandler
 };

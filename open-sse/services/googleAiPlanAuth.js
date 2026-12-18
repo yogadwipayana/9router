@@ -3,6 +3,8 @@
 import { PROVIDERS } from "../config/providers.js";
 import { dedupRefresh } from "./tokenRefresh/dedup.js";
 import { isDpopPrivateJwk, randomJti, sha256Base64Url, signDpopProof } from "../utils/dpop.js";
+import { proxyAwareFetch } from "../utils/proxyFetch.js";
+import { proxyOptionsFromCredentials } from "../utils/credentialProxy.js";
 
 export const GOOGLE_AI_PLAN_PROVIDER = "google-ai-plan";
 // Token endpoint refusals that end the grant; any other failure keeps it
@@ -21,9 +23,9 @@ function clientConfig() {
   return { clientId: cfg.clientId, clientSecret: cfg.clientSecret, tokenUrl: cfg.tokenUrl };
 }
 
-async function postToken(form, proof) {
+async function postToken(form, proof, proxyOptions = null) {
   const { clientId, clientSecret, tokenUrl } = clientConfig();
-  const response = await fetch(tokenUrl, {
+  const response = await proxyAwareFetch(tokenUrl, {
     method: "POST",
     headers: {
       "Content-Type": "application/x-www-form-urlencoded",
@@ -33,7 +35,7 @@ async function postToken(form, proof) {
     body: new URLSearchParams({ ...form, client_id: clientId, client_secret: clientSecret }),
     signal: AbortSignal.timeout(TOKEN_REQUEST_TIMEOUT_MS),
     redirect: "error",
-  });
+  }, proxyOptions);
   const text = await response.text().catch(() => "");
   let json = null;
   try { json = text ? JSON.parse(text) : null; } catch { json = null; }
@@ -91,6 +93,7 @@ export async function refreshGoogleAiPlanToken(credentials, log) {
     return { error: "unrecoverable_refresh_error" };
   }
 
+  const proxyOptions = proxyOptionsFromCredentials(credentials);
   return dedupRefresh(GOOGLE_AI_PLAN_PROVIDER, refreshToken, async () => {
     let nonce = psd.dpopNonce || undefined;
     let nonceRetried = false;
@@ -98,7 +101,7 @@ export async function refreshGoogleAiPlanToken(credentials, log) {
     try {
       while (true) {
         const proof = await signDpopProof({ key: psd.dpopJwk, url: clientConfig().tokenUrl, jti: randomJti(), iat: nowS(), nonce });
-        const result = await postToken({ grant_type: "refresh_token", refresh_token: refreshToken }, proof);
+        const result = await postToken({ grant_type: "refresh_token", refresh_token: refreshToken }, proof, proxyOptions);
         const nextNonce = result.nonce || nonce;
 
         if (result.ok && isValidTokenResponse(result.json)) {

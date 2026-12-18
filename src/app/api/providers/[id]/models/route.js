@@ -11,6 +11,7 @@ import { resolveKimchiModels } from "open-sse/services/kimchiModels.js";
 import { resolveQoderModels } from "open-sse/services/qoderModels.js";
 import { resolveGrokCliModels } from "open-sse/services/grokCliModels.js";
 import { resolveConnectionProxyConfig } from "@/lib/network/connectionProxy";
+import { createConnectionFetch } from "@/lib/network/connectionFetch.js";
 import { resolveCursorModels } from "open-sse/services/cursorModels.js";
 import { resolveZedModels } from "open-sse/shared/zedAuth.js";
 import { resolveClineModels, resolveClinepassModels } from "open-sse/services/clinepassModels.js";
@@ -332,7 +333,7 @@ const PROVIDER_MODELS_CONFIG = {
     },
   },
   minimax: {
-    customResolver: async (conn) => (await resolveMiniMaxModels(conn)) ?? {
+    customResolver: async (conn) => (await resolveMiniMaxModels(conn, await createConnectionFetch(conn))) ?? {
       models: getStaticProviderModels("minimax"),
       warning: "MiniMax returned no live models; falling back to static catalog.",
     },

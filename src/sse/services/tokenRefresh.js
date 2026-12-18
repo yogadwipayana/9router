@@ -27,6 +27,8 @@ import {
   refreshProviderCredentials as _refreshProviderCredentials,
   shouldRefreshCredentials as _shouldRefreshCredentials,
 } from "open-sse/services/oauthCredentialManager.js";
+import { toProxyOptions } from "open-sse/utils/credentialProxy.js";
+import { resolveConnectionProxyConfig } from "../../lib/network/connectionProxy.js";
 
 export const TOKEN_EXPIRY_BUFFER_MS = BUFFER_MS;
 
@@ -214,6 +216,14 @@ export async function updateProviderCredentials(connectionId, newCredentials) {
   }
 }
 
+// Request-time credentials already carry the resolved proxy; the background scheduler
+// hands over raw connections whose pool still has to be looked up. Kept beside the
+// credentials, never in providerSpecificData, so it is not persisted.
+async function withRefreshProxy(creds) {
+  if (!creds.id) return creds;
+  return { ...creds, proxyOptions: toProxyOptions(await resolveConnectionProxyConfig(creds.providerSpecificData || {})) };
+}
+
 // ─── Local-specific: proactive token refresh ─────────────────────────────────
 
 /**
@@ -266,7 +276,7 @@ export async function checkAndRefreshToken(provider, credentials, options = {}) 
       lastRefreshAt: creds.lastRefreshAt || null,
     });
 
-    const newCreds = await _refreshProviderCredentials(provider, creds, log);
+    const newCreds = await _refreshProviderCredentials(provider, await withRefreshProxy(creds), log);
     if (newCreds?.accessToken || newCreds?.apiKey || newCreds?.copilotToken) {
       const mergedCreds = {
         ...newCreds,

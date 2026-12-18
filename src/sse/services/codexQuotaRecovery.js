@@ -27,7 +27,10 @@ function buildProxyOptions(config) {
     connectionProxyUrl: config.connectionProxyUrl || "",
     connectionNoProxy: config.connectionNoProxy || "",
     vercelRelayUrl: config.vercelRelayUrl || "",
-    strictProxy: false,
+    proxyPoolId: config.proxyPoolId || null,
+    // Runs unattended, so a strict pool must fail the probe instead of sending the
+    // account token over the direct IP.
+    strictProxy: config.strictProxy === true,
   };
 }
 

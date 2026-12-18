@@ -2,6 +2,7 @@ import { PROVIDERS, PROVIDER_OAUTH } from "../../config/providers.js";
 import { OAUTH_ENDPOINTS, GITHUB_COPILOT, buildKimiHeaders } from "../../config/appConstants.js";
 import { proxyAwareFetch } from "../../utils/proxyFetch.js";
 import { dedupRefresh } from "./dedup.js";
+import { proxyOptionsFromCredentials } from "../../utils/credentialProxy.js";
 import { buildExternalIdpRefreshParams } from "../../../src/lib/oauth/kiroExternalIdp.js";
 import { buildKiroIdentityHeaders } from "../../shared/kiroIdentity.js";
 
@@ -781,12 +782,12 @@ export async function refreshMiniMaxCodeToken(provider, refreshToken, log) {
 
 // OpenCode Console device grant — shared refresh for OpenCode Go and Zen.
 // The console rotates both tokens; a rejected refresh means the sign-in is gone.
-export async function refreshOpencodeToken(refreshToken, log) {
+export async function refreshOpencodeToken(refreshToken, log, proxyOptions = null) {
   const tokenUrl = PROVIDER_OAUTH["opencode-go"]?.tokenUrl;
   if (!tokenUrl || !refreshToken) return null;
   return dedupRefresh("opencode-console", refreshToken, async () => {
     try {
-      const response = await fetch(tokenUrl, {
+      const response = await proxyAwareFetch(tokenUrl, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
@@ -799,7 +800,7 @@ export async function refreshOpencodeToken(refreshToken, log) {
           client_id: PROVIDER_OAUTH["opencode-go"]?.clientId,
         }),
         signal: AbortSignal.timeout(30000),
-      });
+      }, proxyOptions);
       const data = await response.json().catch(() => null);
       if (!response.ok || data?.error) {
         if (response.status === 400 && data?.error === "invalid_grant") {
@@ -955,7 +956,7 @@ export async function refreshChatgptToken(credentials, log) {
 
   try {
     const { CHATGPT_RESOURCE, CHATGPT_TOKEN_URL } = await import("../../config/chatgpt.js");
-    const response = await fetch(CHATGPT_TOKEN_URL, {
+    const response = await proxyAwareFetch(CHATGPT_TOKEN_URL, {
       method: "POST",
       redirect: "error",
       signal: AbortSignal.timeout(30_000),
@@ -966,7 +967,7 @@ export async function refreshChatgptToken(credentials, log) {
         refresh_token: credentials.refreshToken,
         resource: CHATGPT_RESOURCE,
       }),
-    });
+    }, proxyOptionsFromCredentials(credentials));
     if (!response.ok) {
       const body = await response.json().catch(() => ({}));
       const code = typeof body?.error === "string" ? body.error : body?.error?.code;
