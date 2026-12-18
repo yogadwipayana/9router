@@ -1,6 +1,7 @@
 import { adminJson, adminOptionsResponse, withAdminApiKey } from "@/lib/adminApiAuth";
 import { createApiKey, getApiKeys, getOwnerUserByEmail } from "@/lib/localDb";
 import { getConsistentMachineId } from "@/shared/utils/machineId";
+import { isUnsupportedPolicyError, readKeyPolicy } from "./keyPolicy.js";
 
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
@@ -51,8 +52,11 @@ export async function POST(request) {
         return adminJson({ error: ownerValidation.error }, { status: ownerValidation.status });
       }
 
+      const policy = readKeyPolicy(body);
+      if (policy.error) return adminJson({ error: policy.error }, { status: policy.status });
+
       const machineId = await getConsistentMachineId();
-      const apiKey = await createApiKey(name, machineId, ownerValidation?.owner || null);
+      const apiKey = await createApiKey(name, machineId, ownerValidation?.owner || null, policy.limits);
 
       return adminJson({
         key: apiKey.key,
@@ -61,8 +65,11 @@ export async function POST(request) {
         owner: apiKey.owner,
         userEmail: apiKey.userEmail,
         machineId: apiKey.machineId,
+        ...(apiKey.limit ? { limit: apiKey.limit } : {}),
+        ...(apiKey.expiresAt ? { expiresAt: apiKey.expiresAt } : {}),
       }, { status: 201 });
     } catch (error) {
+      if (isUnsupportedPolicyError(error)) return adminJson({ error: error.message }, { status: 501 });
       console.error("[Admin API] Failed to create API key:", error);
       return adminJson({ error: "Failed to create API key" }, { status: 500 });
     }

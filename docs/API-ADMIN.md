@@ -479,6 +479,8 @@ API key user-scoped untuk routing endpoint `/v1/chat/completions`, `/v1/messages
 
 ---
 
+> `limit` dan `expiresAt` opsional, juga di PATCH. Hanya store SQLite yang bisa menyimpannya: di mode Postgres request dijawab `501` dan key tidak dibuat/diubah, supaya tidak ada key yang diam-diam tanpa batas. `access.restricted` selalu dijawab `501`.
+
 ### `GET /v1/admin/api-keys/{id}`
 
 **Response 200**

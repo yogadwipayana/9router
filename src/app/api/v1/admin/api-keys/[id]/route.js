@@ -1,5 +1,6 @@
 import { adminJson, adminOptionsResponse, withAdminApiKey } from "@/lib/adminApiAuth";
 import { deleteApiKey, getApiKeyById, getOwnerUserByEmail, updateApiKey } from "@/lib/localDb";
+import { isUnsupportedPolicyError, readKeyPolicy } from "../keyPolicy.js";
 
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
@@ -63,9 +64,14 @@ export async function PATCH(request, { params }) {
         updateData.owner = ownerValidation?.owner || null;
       }
 
+      const policy = readKeyPolicy(body);
+      if (policy.error) return adminJson({ error: policy.error }, { status: policy.status });
+      Object.assign(updateData, policy.limits);
+
       const key = await updateApiKey(id, updateData);
       return adminJson({ key });
     } catch (error) {
+      if (isUnsupportedPolicyError(error)) return adminJson({ error: error.message }, { status: 501 });
       console.error("[Admin API] Failed to update API key:", error);
       return adminJson({ error: "Failed to update API key" }, { status: 500 });
     }
