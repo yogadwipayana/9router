@@ -19,8 +19,8 @@ export const WEB_LOGIN_PROVIDERS = new Set([
 const PROFILE_ICON_BY_NAME = {
   default: "person",
   grok: "bolt",
-  work: "work",
-  personal: "home",
+  work: "work", // icon
+  personal: "home", // icon
 };
 
 function profileIcon(name) {
@@ -28,7 +28,7 @@ function profileIcon(name) {
   for (const [key, icon] of Object.entries(PROFILE_ICON_BY_NAME)) {
     if (lower.includes(key)) return icon;
   }
-  return "folder_shared";
+  return "folder_shared"; // icon
 }
 
 const STAGES = [
