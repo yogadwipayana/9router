@@ -460,7 +460,7 @@ export default function ModelKeyPage() {
       />
 
       {/* While the model picker is open, Escape/backdrop must close only the picker. */}
-      <Modal isOpen={createOpen} title="Create Model Key" onClose={() => !pickerOpen && setCreateOpen(false)}>
+      <Modal isOpen={createOpen} inert={pickerOpen} title="Create Model Key" onClose={() => !pickerOpen && setCreateOpen(false)}>
         {createdKeys.length > 0 ? (
           <div className="flex flex-col gap-4">
             <div className="flex items-center gap-2 rounded-[10px] border border-green-500/30 bg-green-500/10 px-3 py-2.5">
