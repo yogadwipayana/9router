@@ -59,6 +59,9 @@ export async function getClaudeUsage(accessToken, proxyOptions = null, options =
   return promise;
 }
 
+// Lock recovery awaits these reads while a client request is waiting
+const USAGE_TIMEOUT_MS = 10_000;
+
 async function fetchClaudeUsageRaw(accessToken, proxyOptions = null) {
   try {
     // Skip OAuth usage call while this token is cooling down from a recent 429
@@ -77,6 +80,7 @@ async function fetchClaudeUsageRaw(accessToken, proxyOptions = null) {
         "anthropic-version": CLAUDE_CONFIG.apiVersion,
         "User-Agent": CLAUDE_CONFIG.userAgent,
       },
+      signal: AbortSignal.timeout(USAGE_TIMEOUT_MS),
     }, proxyOptions);
 
     if (oauthResponse.ok) {
@@ -228,6 +232,7 @@ async function getClaudeUsageLegacy(accessToken, proxyOptions = null) {
         "Authorization": `Bearer ${accessToken}`,
         "anthropic-version": CLAUDE_CONFIG.apiVersion,
       },
+      signal: AbortSignal.timeout(USAGE_TIMEOUT_MS),
     }, proxyOptions);
 
     if (settingsResponse.ok) {
@@ -242,6 +247,7 @@ async function getClaudeUsageLegacy(accessToken, proxyOptions = null) {
               "Authorization": `Bearer ${accessToken}`,
               "anthropic-version": CLAUDE_CONFIG.apiVersion,
             },
+            signal: AbortSignal.timeout(USAGE_TIMEOUT_MS),
           },
           proxyOptions
         );

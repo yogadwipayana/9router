@@ -12,6 +12,9 @@ const CODEX_CONFIG = {
   resetCreditsConsumeUrl: U("codex").resetCreditsConsumeUrl,
 };
 
+// Lock recovery awaits this read while a client request is waiting
+const USAGE_TIMEOUT_MS = 10_000;
+
 function toIsoDate(value) {
   if (!value) return null;
   const date = value instanceof Date
@@ -112,6 +115,7 @@ export async function getCodexUsage(accessToken, proxyOptions = null) {
         "Authorization": `Bearer ${accessToken}`,
         "Accept": "application/json",
       },
+      signal: AbortSignal.timeout(USAGE_TIMEOUT_MS),
     }, proxyOptions);
 
     if (!response.ok) {

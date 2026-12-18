@@ -642,7 +642,8 @@ export class GoogleAiPlanExecutor extends BaseExecutor {
     try { parsed = JSON.parse(bodyText || "{}"); } catch { parsed = null; }
     // 401s and gateway 403s arrive as a one-element array of google.rpc.Status
     const error = (Array.isArray(parsed) ? parsed[0] : parsed)?.error;
-    const message = (typeof error === "string" ? error : error?.message) || bodyText || `HTTP ${response.status}`;
+    // Capped: the quota patterns below backtrack on very long text
+    const message = String((typeof error === "string" ? error : error?.message) || bodyText || `HTTP ${response.status}`).slice(0, 4096);
     const status = response.status;
 
     if (status === 429) {
