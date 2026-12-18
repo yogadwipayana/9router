@@ -30,7 +30,7 @@ export {
 // API keys
 export {
   getApiKeys, getApiKeyById, getApiKeyAccessState, getApiKeyByKey,
-  createApiKey, updateApiKey, deleteApiKey, validateApiKey,
+  createApiKey, updateApiKey, deleteApiKey, validateApiKey, getApiKeyPeriodUsage,
 } from "./repos/apiKeysRepo.js";
 
 // Owner users / budgets
@@ -80,7 +80,7 @@ export {
 
 // Usage
 export {
-  statsEmitter, trackPendingRequest, getActiveRequests,
+  statsEmitter, trackPendingRequest, getActiveRequests, getActiveProviders,
   saveRequestUsage, getUsageHistory, getUsageStats, getChartData,
   appendRequestLog, getRecentLogs, resetUsageData, resetUsageForOwner,
 } from "./repos/usageRepo.js";

@@ -3,6 +3,20 @@ import { getAdapter } from "../driver.js";
 import { getPrisma, usePostgresOperationalData } from "../../prisma.js";
 import { keyAccessFromColumns, keyAccessToColumns } from "@/shared/utils/keyAccess.js";
 import { KEY_ACCESS_UNRESTRICTED } from "@/shared/constants/keyAccess.js";
+import { isKeyExpired, limitPeriodBounds } from "@/shared/utils/keyLimits.js";
+
+// The Prisma ApiKey model has no limit/expiry columns. Storing a key without the
+// cap it was given would leave it unlimited, so callers get an error instead.
+export const POSTGRES_KEY_LIMITS_UNSUPPORTED = "Per-key limits and expiry are not supported by the Postgres key store";
+
+function limitFromColumns(row) {
+  if (!row.limitType || !(row.limitValue > 0)) return null;
+  return { type: row.limitType, value: row.limitValue, reset: row.limitReset || "never" };
+}
+
+function limitToColumns(limit) {
+  return limit ? [limit.type, limit.value, limit.reset] : [null, null, null];
+}
 
 function rowToKey(row) {
   if (!row) return null;
@@ -12,10 +26,13 @@ function rowToKey(row) {
     name: row.name,
     owner: row.owner || null,
     userEmail: row.owner || null,
+    note: row.note || null,
     machineId: row.machineId,
     isActive: row.isActive === 1 || row.isActive === true,
     createdAt: row.createdAt,
     access: keyAccessFromColumns(row.accessRestricted, row.accessAllow),
+    limit: limitFromColumns(row),
+    expiresAt: row.expiresAt || null,
   };
 }
 
@@ -75,6 +92,7 @@ export async function getApiKeyAccessState(key) {
   const apiKey = rowToKey(row);
   if (!apiKey) return { valid: false, reason: "not_found" };
   if (apiKey.isActive === false) return { valid: false, reason: "key_paused", apiKey };
+  if (isKeyExpired(apiKey)) return { valid: false, reason: "key_expired", apiKey };
   if (!apiKey.owner) return { valid: true, apiKey, owner: null };
 
   const { getOwnerBudgetState } = await import("./ownerUsersRepo.js");
@@ -101,14 +119,18 @@ export async function getApiKeyByKey(key) {
   return rowToKey(row);
 }
 
-export async function createApiKey(name, machineId, owner = null) {
+export async function createApiKey(name, machineId, owner = null, limits = {}) {
   if (!machineId) throw new Error("machineId is required");
+  if (usePostgresOperationalData() && (limits.limit || limits.expiresAt)) {
+    throw new Error(POSTGRES_KEY_LIMITS_UNSUPPORTED);
+  }
   const { generateApiKeyWithMachine } = await import("@/shared/utils/apiKey");
   const result = generateApiKeyWithMachine(machineId);
   const normalizedOwner = typeof owner === "string" ? owner.trim().toLowerCase() : null;
   const apiKey = {
     id: uuidv4(),
     name,
+    note: null,
     key: result.key,
     machineId,
     owner: normalizedOwner || null,
@@ -116,6 +138,8 @@ export async function createApiKey(name, machineId, owner = null) {
     isActive: true,
     createdAt: new Date().toISOString(),
     access: { restricted: false, allow: [] },
+    limit: limits.limit || null,
+    expiresAt: limits.expiresAt || null,
   };
 
   if (usePostgresOperationalData()) {
@@ -139,8 +163,9 @@ export async function createApiKey(name, machineId, owner = null) {
   const db = await getAdapter();
   const cols = keyAccessToColumns(KEY_ACCESS_UNRESTRICTED);
   db.run(
-    `INSERT INTO apiKeys(id, key, name, owner, machineId, isActive, createdAt, accessRestricted, accessAllow) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-    [apiKey.id, apiKey.key, apiKey.name, apiKey.owner, apiKey.machineId, 1, apiKey.createdAt, cols.accessRestricted, cols.accessAllow]
+    `INSERT INTO apiKeys(id, key, name, owner, machineId, isActive, createdAt, accessRestricted, accessAllow, note, limitType, limitValue, limitReset, expiresAt) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    [apiKey.id, apiKey.key, apiKey.name, apiKey.owner, apiKey.machineId, 1, apiKey.createdAt, cols.accessRestricted, cols.accessAllow, apiKey.note,
+      ...limitToColumns(apiKey.limit), apiKey.expiresAt]
   );
   return apiKey;
 }
@@ -157,6 +182,7 @@ export async function updateApiKey(id, data) {
     const row = await prisma.apiKey.findUnique({ where: { id } });
     if (!row) return null;
     const merged = { ...rowToKey(row), ...data };
+    if (merged.limit || merged.expiresAt) throw new Error(POSTGRES_KEY_LIMITS_UNSUPPORTED);
     // NOTE: the Prisma ApiKey model has no accessRestricted/accessAllow
     // columns, so a per-key access change cannot be persisted in Postgres
     // mode; the returned key reports the stored (unrestricted) state.
@@ -181,8 +207,9 @@ export async function updateApiKey(id, data) {
     const merged = { ...rowToKey(row), ...data };
     const cols = keyAccessToColumns(merged.access);
     db.run(
-      `UPDATE apiKeys SET key = ?, name = ?, owner = ?, machineId = ?, isActive = ?, accessRestricted = ?, accessAllow = ? WHERE id = ?`,
-      [merged.key, merged.name, merged.owner || null, merged.machineId, merged.isActive ? 1 : 0, cols.accessRestricted, cols.accessAllow, id]
+      `UPDATE apiKeys SET key = ?, name = ?, owner = ?, machineId = ?, isActive = ?, accessRestricted = ?, accessAllow = ?, note = ?, limitType = ?, limitValue = ?, limitReset = ?, expiresAt = ? WHERE id = ?`,
+      [merged.key, merged.name, merged.owner || null, merged.machineId, merged.isActive ? 1 : 0, cols.accessRestricted, cols.accessAllow, merged.note || null,
+        ...limitToColumns(merged.limit), merged.expiresAt || null, id]
     );
     result = rowToKey(db.get(`SELECT * FROM apiKeys WHERE id = ?`, [id]));
   });
@@ -203,4 +230,24 @@ export async function deleteApiKey(id) {
 export async function validateApiKey(key) {
   const state = await getApiKeyAccessState(key);
   return state.valid;
+}
+
+/** Spend of `key` in its limit's current reset period: { cost, tokens }. */
+export async function getApiKeyPeriodUsage(key, reset, now = new Date()) {
+  const { start } = limitPeriodBounds(reset, now);
+  if (usePostgresOperationalData()) {
+    const { _sum } = await getPrisma().usageHistory.aggregate({
+      _sum: { cost: true, promptTokens: true, completionTokens: true },
+      where: { apiKey: key, ...(start ? { timestamp: { gte: start.toISOString() } } : {}) },
+    });
+    return { cost: _sum.cost || 0, tokens: (_sum.promptTokens || 0) + (_sum.completionTokens || 0) };
+  }
+
+  const db = await getAdapter();
+  const row = db.get(
+    `SELECT COALESCE(SUM(cost), 0) AS cost, COALESCE(SUM(promptTokens + completionTokens), 0) AS tokens
+     FROM usageHistory WHERE apiKey = ?${start ? " AND timestamp >= ?" : ""}`,
+    start ? [key, start.toISOString()] : [key]
+  );
+  return { cost: row?.cost || 0, tokens: row?.tokens || 0 };
 }

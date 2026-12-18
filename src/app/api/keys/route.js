@@ -3,6 +3,8 @@ import { getConsistentMachineId } from "@/shared/utils/machineId";
 import { generateApiKeyWithMachine } from "@/shared/utils/apiKey";
 import { getPrisma, hasPrismaDatabaseUrl } from "@/lib/prisma";
 import { v4 as uuidv4 } from "uuid";
+import { validateKeyLimitInput } from "@/shared/utils/keyLimits.js";
+import { POSTGRES_KEY_LIMITS_UNSUPPORTED } from "@/lib/db/repos/apiKeysRepo.js";
 
 export const dynamic = "force-dynamic";
 
@@ -49,6 +51,12 @@ export async function POST(request) {
 
     if (!name?.trim()) {
       return NextResponse.json({ error: "Name is required" }, { status: 400 });
+    }
+
+    const limits = validateKeyLimitInput(body);
+    if (!limits.ok) return NextResponse.json({ error: limits.error }, { status: 400 });
+    if (limits.value.limit || limits.value.expiresAt) {
+      return NextResponse.json({ error: POSTGRES_KEY_LIMITS_UNSUPPORTED }, { status: 501 });
     }
 
     const userEmail = typeof emailInput === "string" ? emailInput.trim().toLowerCase() : "";

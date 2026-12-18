@@ -9,6 +9,7 @@ export function formatApiKeyAccessError(state, options = {}) {
 
   if (state?.reason === "owner_disabled") return "This API key user is disabled";
   if (state?.reason === "key_paused") return "This API key is paused";
+  if (state?.reason === "key_expired") return "This API key has expired";
 
   if (state?.reason === "temp_exhausted") {
     const budget = Number(state.temp?.budgetUsd || 0).toFixed(2);

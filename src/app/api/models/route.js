@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { getModelAliases, setModelAlias, getCustomModels } from "@/models";
 import { getEnabledModels } from "@/lib/disabledModelsDb";
-import { AI_MODELS } from "@/shared/constants/config";
+import { AI_MODELS } from "@/shared/constants/models";
 import { getProviderAlias, ALIAS_TO_ID } from "@/shared/constants/providers";
 import { buildModelManagementCatalog } from "@/app/api/v1/models/route.js";
 import { getCapabilitiesForModel } from "open-sse/providers/capabilities.js";

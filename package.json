@@ -1,6 +1,6 @@
 {
   "name": "9router-app",
-  "version": "0.5.131",
+  "version": "0.6.3",
   "description": "9Router web dashboard",
   "private": true,
   "engines": {
@@ -21,6 +21,7 @@
     "prisma:deploy": "prisma migrate deploy",
     "prisma:migrate-data": "node scripts/migrate-operational-data-to-postgres.mjs",
     "prisma:studio": "prisma studio",
+    "icons:subset": "node scripts/build-icon-font.mjs",
     "cli:pack": "npm --prefix cli run pack:cli",
     "cli:publish": "npm --prefix cli run publish:cli"
   },
@@ -46,7 +47,7 @@
     "material-symbols": "^0.44.6",
     "monaco-editor": "^0.57.0",
     "next": "^16.5.0",
-    "node-forge": "^1.4.3",
+    "node-forge": "^1.4.4",
     "node-machine-id": "^1.1.12",
     "open": "^11.0.0",
     "ora": "^9.1.0",
@@ -67,7 +68,7 @@
     "@grpc/proto-loader": "^0.8.1",
     "ajv": "^8.17.1",
     "better-sqlite3": "^12.6.2",
-    "ws": "^8.18.0"
+    "ws": "^8.23.2"
   },
   "comment_better_sqlite3": "kept in optionalDependencies so npm install doesn't fail on systems without build tools — sql.js is used as fallback at runtime",
   "comment_aws_sdk_credential_providers": "kept in optionalDependencies (npm still installs these by default) and imported lazily in shared/awsCredentials.js — only AWS Bedrock connections using profile/SSO mode need it; static accessKeyId/secretAccessKey connections never load it",
@@ -79,6 +80,7 @@
     "playwright-core": "^1.62.1",
     "postcss": "^8.5.6",
     "prisma": "^7.8.0",
+    "subset-font": "^2.10.0",
     "tailwindcss": "^4",
     "wreq-js": "^3.3.0"
   },
@@ -86,7 +88,11 @@
     "unrs-resolver"
   ],
   "overrides": {
-    "dompurify": "^3.4.17",
-    "ip-address": "^10.7.4"
+    "cross-spawn": "^7.1.2",
+    "dompurify": "^3.5.1",
+    "ip-address": "^10.7.4",
+    "@typescript-eslint/typescript-estree": {
+      "minimatch": "^11.0.12"
+    }
   }
 }

@@ -1,6 +1,9 @@
 import { NextResponse } from "next/server";
 import { getPrisma, hasPrismaDatabaseUrl } from "@/lib/prisma";
 import { validateKeyAccessInput } from "@/shared/utils/keyAccess.js";
+import { validateKeyLimitInput } from "@/shared/utils/keyLimits.js";
+import { API_KEY_NAME_MAX_LENGTH } from "@/shared/constants/apiKeys.js";
+import { POSTGRES_KEY_LIMITS_UNSUPPORTED } from "@/lib/db/repos/apiKeysRepo.js";
 
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
@@ -45,7 +48,7 @@ export async function PUT(request, { params }) {
   try {
     const { id } = await params;
     const body = await request.json();
-    const { isActive, access } = body;
+    const { isActive, access, name, note } = body;
     const emailInput = body.userEmail ?? body.owner;
 
     const prisma = getPostgresPrisma();
@@ -70,6 +73,19 @@ export async function PUT(request, { params }) {
       }
       updateData.owner = userEmail;
     }
+    if (name !== undefined) {
+      if (typeof name !== "string" || !name.trim()) {
+        return NextResponse.json({ error: "Name is required" }, { status: 400 });
+      }
+      const trimmed = name.trim();
+      if (trimmed.length > API_KEY_NAME_MAX_LENGTH) {
+        return NextResponse.json({ error: `Name must be ${API_KEY_NAME_MAX_LENGTH} characters or fewer` }, { status: 400 });
+      }
+      updateData.name = trimmed;
+    }
+    if (note) {
+      return NextResponse.json({ error: "Key notes are not supported by the Postgres key store" }, { status: 501 });
+    }
     if (access !== undefined) {
       const checked = validateKeyAccessInput(access);
       if (!checked.ok) return NextResponse.json({ error: checked.error }, { status: 400 });
@@ -81,6 +97,11 @@ export async function PUT(request, { params }) {
       if (checked.value.restricted) {
         return NextResponse.json({ error: "Per-key access restrictions are not supported by the Postgres key store" }, { status: 501 });
       }
+    }
+    const limits = validateKeyLimitInput(body);
+    if (!limits.ok) return NextResponse.json({ error: limits.error }, { status: 400 });
+    if (limits.value.limit || limits.value.expiresAt) {
+      return NextResponse.json({ error: POSTGRES_KEY_LIMITS_UNSUPPORTED }, { status: 501 });
     }
 
     const updated = await prisma.apiKey.update({ where: { id }, data: updateData });

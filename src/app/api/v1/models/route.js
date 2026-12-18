@@ -26,6 +26,7 @@ import { proxyAwareFetch } from "open-sse/utils/proxyFetch.js";
 import { resolveZedModels } from "open-sse/shared/zedAuth.js";
 import { resolveCommandCodeModels } from "open-sse/services/commandcodeModels.js";
 import { resolveOpencodeFreeModels } from "open-sse/services/opencodeModels.js";
+import { resolveMiniMaxModels } from "open-sse/services/minimaxModels.js";
 import { updateProviderCredentials } from "@/sse/services/tokenRefresh";
 import { resolveConnectionProxyConfig } from "@/lib/network/connectionProxy";
 import { capabilitiesFromServiceKind, getCapabilitiesForModel, aggregateComboCapabilities } from "open-sse/providers/capabilities.js";
@@ -102,6 +103,7 @@ const LIVE_MODEL_RESOLVERS = {
   // Cached + time-bounded in the service: opencode is a no-auth free provider,
   // so every /v1/models call would otherwise fan out to opencode.ai.
   opencode: async () => resolveOpencodeFreeModels(),
+  minimax: (conn) => resolveMiniMaxModels(conn),
   kiro: async (conn) => {
     const result = await resolveKiroModels({
       accessToken: conn.accessToken,
