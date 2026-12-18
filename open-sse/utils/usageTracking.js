@@ -381,6 +381,36 @@ export function estimateInputTokens(body) {
 }
 
 /**
+ * Characters of model output carried by one upstream chunk, in whichever format the
+ * provider speaks: text, thinking and tool-call arguments.
+ */
+export function streamedOutputLength(chunk) {
+  if (!chunk || typeof chunk !== "object") return 0;
+  const len = (v) => (typeof v === "string" ? v.length : 0);
+
+  // Responses API: response.*.delta events carry the text as a bare string
+  if (typeof chunk.delta === "string") return chunk.delta.length;
+  // Claude content_block_delta
+  if (chunk.delta) return len(chunk.delta.text) + len(chunk.delta.thinking) + len(chunk.delta.partial_json);
+
+  const delta = chunk.choices?.[0]?.delta;
+  if (delta) {
+    const toolCalls = Array.isArray(delta.tool_calls) ? delta.tool_calls : [];
+    return len(delta.content) + len(delta.reasoning_content)
+      + toolCalls.reduce((sum, call) => sum + len(call?.function?.arguments), 0);
+  }
+
+  const parts = (chunk.response?.candidates || chunk.candidates)?.[0]?.content?.parts;
+  if (Array.isArray(parts)) {
+    return parts.reduce((sum, part) => sum + len(part?.text)
+      + (part?.functionCall ? JSON.stringify(part.functionCall.args ?? {}).length : 0), 0);
+  }
+
+  // Ollama NDJSON
+  return len(chunk.message?.content) + len(chunk.message?.thinking);
+}
+
+/**
  * Estimate output tokens from content length
  */
 export function estimateOutputTokens(contentLength) {

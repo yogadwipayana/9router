@@ -3,7 +3,7 @@ import { FORMATS } from "../translator/formats.js";
 import { PROVIDERS } from "../config/providers.js";
 import { liftReasoningAliases } from "../translator/concerns/reasoning.js";
 import { appendRequestLog } from "@/lib/usageDb.js";
-import { extractUsage, mergeUsage, hasValidUsage, estimateUsage, logUsage, addBufferToUsage, filterUsageForFormat, COLORS } from "./usageTracking.js";
+import { extractUsage, mergeUsage, hasValidUsage, estimateUsage, estimateOutputTokens, streamedOutputLength, logUsage, addBufferToUsage, filterUsageForFormat, COLORS } from "./usageTracking.js";
 import { parseSSELine, hasValuableContent, fixInvalidId, formatSSE, ensureStreamToolCallIds } from "./streamHelpers.js";
 import { restoreToolNames } from "./opencodeFingerprint.js";
 import { getOpenAIResponsesEventName, isOpenAIResponsesTerminalEvent, formatIncompleteOpenAIResponsesStreamFailure } from "./responsesStreamHelpers.js";
@@ -86,6 +86,7 @@ export function createSSEStream(options = {}) {
     : null;
 
   let totalContentLength = 0;
+  let streamedLength = 0;  // every format, tool arguments included; only read on early exit
   let accumulatedContent = "";
   let accumulatedThinking = "";
   let ttftAt = null;
@@ -109,7 +110,9 @@ export function createSSEStream(options = {}) {
 
   // Usage/logging tail, callable from transform() as well as flush(): a client that
   // closes right after the terminal event cancels the reader, and flush() never runs.
-  const finalizeStream = () => {
+  // `partial` marks a client that left mid-stream: the upstream usage seen so far is
+  // missing or a placeholder, so bill at least what was already streamed.
+  const finalizeStream = ({ partial = false } = {}) => {
     if (completionFlushTimer) { clearTimeout(completionFlushTimer); completionFlushTimer = null; }
     if (finalized) return;
     finalized = true;
@@ -121,6 +124,17 @@ export function createSSEStream(options = {}) {
     if (!hasValidUsage(finalUsage) && totalContentLength > 0) {
       finalUsage = estimateUsage(body, totalContentLength, isPassthrough ? FORMATS.OPENAI : sourceFormat);
       if (isPassthrough) usage = finalUsage; else state.usage = finalUsage;
+    }
+
+    if (partial && ttftAt) {
+      if (!hasValidUsage(finalUsage)) {
+        finalUsage = estimateUsage(body, streamedLength, isPassthrough ? FORMATS.OPENAI : sourceFormat);
+      } else {
+        const streamedTokens = estimateOutputTokens(streamedLength);
+        if ((finalUsage.completion_tokens ?? finalUsage.output_tokens ?? 0) < streamedTokens) {
+          finalUsage = { ...finalUsage, completion_tokens: streamedTokens, estimated: true };
+        }
+      }
     }
 
     if (hasValidUsage(finalUsage)) {
@@ -151,7 +165,7 @@ export function createSSEStream(options = {}) {
     finalizeStream();
   };
 
-  return new TransformStream({
+  const stream = new TransformStream({
     transform(chunk, controller) {
       if (!ttftAt) ttftAt = Date.now();
       const text = decoder.decode(chunk, { stream: true });
@@ -272,6 +286,7 @@ export function createSSEStream(options = {}) {
                 continue;
               }
 
+              streamedLength += streamedOutputLength(parsed);
               const delta = parsed.choices?.[0]?.delta;
               const content = delta?.content;
               const reasoning = delta?.reasoning_content;
@@ -380,6 +395,8 @@ export function createSSEStream(options = {}) {
           if (keepsOpenAIResponsesFormat) openAIResponsesDoneSent = true;
           continue;
         }
+
+        streamedLength += streamedOutputLength(parsed);
 
         // Claude format - content
         if (parsed.delta?.text) {
@@ -610,6 +627,9 @@ export function createSSEStream(options = {}) {
       }
     }
   });
+  // A cancelled reader never reaches flush(); pipeWithDisconnect calls this instead.
+  stream.finalizeUsage = finalizeStream;
+  return stream;
 }
 
 export function createSSETransformStreamWithLogger(targetFormat, sourceFormat, provider = null, reqLogger = null, toolNameMap = null, model = null, connectionId = null, body = null, onStreamComplete = null, apiKey = null, customToolNames = null, credentials = null, onTerminal = null) {
