@@ -72,14 +72,23 @@ export async function refreshCodeBuddyMetadataFromDb(options = {}) {
   state.refreshPromise = (async () => {
     try {
       const { getProviderConnections, updateProviderConnection } = await import("@/lib/db/index.js");
+      const { createConnectionFetch } = await import("@/lib/network/connectionFetch.js");
       const connections = await getProviderConnections({ isActive: true });
       for (const providerId of CODEBUDDY_PROVIDER_IDS) {
         const candidates = connections.filter(
           (candidate) => candidate.provider === providerId && (candidate.accessToken || candidate.apiKey)
         );
         for (const conn of candidates) {
+          // The account's token (and refresh token) goes out with this call, so it
+          // must use the connection's proxy, bounded like the catalog sync's fetches.
+          const connectionFetch = await createConnectionFetch(conn);
           const result = await resolveCodeBuddyModels(conn, providerId, {
             ...options,
+            fetchImpl: (url, init = {}) => connectionFetch(url, {
+              redirect: "error",
+              ...init,
+              signal: init.signal ?? AbortSignal.timeout(15_000),
+            }),
             // The resolver cache may still be within its TTL when the
             // background refresh decides to refresh; force a real fetch.
             forceRefresh: true,

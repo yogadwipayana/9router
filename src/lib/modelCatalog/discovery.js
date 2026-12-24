@@ -130,7 +130,15 @@ const getStaticProviderModels = (providerId) =>
   }));
 
 const REQUEST_TIMEOUT_MS = 15_000;
+// These resolvers fetch on their own, without the connection's proxy, and send the
+// account's credentials (Kiro and Copilot also refresh tokens). Any connection proxy
+// therefore blocks them, not only a strict one: the background sync would otherwise
+// expose the account from the server's own address every few hours.
 const DIRECT_RESOLVERS = new Set(["github", "kiro", "cline", "clinepass", "cursor"]);
+
+function usesConnectionProxy(proxy) {
+  return Boolean((proxy?.connectionProxyEnabled && proxy.connectionProxyUrl) || proxy?.vercelRelayUrl || proxy?.strictProxy);
+}
 
 async function catalogProxy(connection) {
   const proxy = await resolveConnectionProxyConfig(connection.providerSpecificData || {});
@@ -669,8 +677,8 @@ function normalizeCatalog(provider, rows) {
 }
 
 async function requestModels(conn, config) {
-  if (DIRECT_RESOLVERS.has(conn.provider) && (await catalogProxy(conn))?.strictProxy) {
-    return { models: [], warning: "Model discovery does not support this strict proxy." };
+  if (DIRECT_RESOLVERS.has(conn.provider) && usesConnectionProxy(await catalogProxy(conn))) {
+    return { models: [], warning: "Model discovery does not support this connection's proxy." };
   }
   if (config.customResolver) return config.customResolver(conn);
   const token = conn.apiKey || conn.accessToken;
