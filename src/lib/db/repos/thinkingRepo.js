@@ -17,9 +17,59 @@ const KEY_FILE = path.join(DATA_DIR, "auth", "thinking-cache.key");
 let secret;
 let warned = false;
 
+// The key file sits next to the database, so anyone who can read DATA_DIR (or a
+// copy of it) can read the cache. Operators can keep the key elsewhere
+// (THINKING_CACHE_KEY: 32 bytes as 64 hex chars or base64) or keep replay data in
+// memory only (THINKING_CACHE=memory). A malformed key disables the cache rather
+// than falling back to the key file.
+const MEMORY_ONLY = String(process.env.THINKING_CACHE || "").trim().toLowerCase() === "memory";
+const memoryCache = new Map();
+let memoryBytes = 0;
+let diskCleared = false;
+
+function envKey() {
+  const raw = String(process.env.THINKING_CACHE_KEY || "").trim();
+  if (!raw) return null;
+  const key = /^[0-9a-f]{64}$/i.test(raw) ? Buffer.from(raw, "hex") : Buffer.from(raw, "base64");
+  if (key.length !== KEY_BYTES) throw new Error("THINKING_CACHE_KEY must be 32 bytes (64 hex chars or base64)");
+  return key;
+}
+
+function memoryDelete(key) {
+  const entry = memoryCache.get(key);
+  if (!entry) return;
+  memoryBytes -= entry.json.length;
+  memoryCache.delete(key);
+}
+
+function memoryPrune(now) {
+  for (const [key, entry] of memoryCache) {
+    if (entry.expiresAt <= now) memoryDelete(key);
+  }
+  // Map keeps insertion order, and writes re-insert, so the first entries are the oldest.
+  for (const key of memoryCache.keys()) {
+    if (memoryCache.size <= MAX_ROWS && memoryBytes <= MAX_BYTES) break;
+    memoryDelete(key);
+  }
+}
+
+// Switching to memory-only must not leave earlier replay data on disk.
+function clearDiskOnce() {
+  if (diskCleared) return;
+  diskCleared = true;
+  try {
+    getAdapterSync().run("DELETE FROM thinkingCache");
+  } catch {}
+}
+
 // Only the installation key stays in memory; never put it in SQLite or exported settings.
 function keyMaterial() {
   if (secret) return secret;
+  const fromEnv = envKey();
+  if (fromEnv) {
+    secret = fromEnv;
+    return secret;
+  }
   fs.mkdirSync(path.dirname(KEY_FILE), { recursive: true, mode: 0o700 });
   if (!fs.existsSync(KEY_FILE)) {
     try {
@@ -46,6 +96,12 @@ function warnUnavailable() {
 
 export function readThinking(kind, id) {
   if (!id) return null;
+  if (MEMORY_ONLY) {
+    clearDiskOnce();
+    const entry = memoryCache.get(cacheKey(kind, id));
+    if (!entry || entry.expiresAt <= Date.now()) return null;
+    return JSON.parse(entry.json);
+  }
   try {
     const key = cacheKey(kind, id);
     const row = getAdapterSync().get(
@@ -81,6 +137,21 @@ function prune(db, now) {
 // One transaction per completed turn. Null deletes a previously stored entry.
 export function writeThinking(changes) {
   if (!changes.length) return false;
+  if (MEMORY_ONLY) {
+    clearDiskOnce();
+    const now = Date.now();
+    for (const { kind, id, value } of changes) {
+      const key = cacheKey(kind, id);
+      memoryDelete(key);
+      if (value === null) continue;
+      const json = JSON.stringify(value);
+      if (json.length > MAX_ITEM_BYTES) continue;
+      memoryCache.set(key, { json, expiresAt: now + TTL_MS });
+      memoryBytes += json.length;
+    }
+    memoryPrune(now);
+    return true;
+  }
   try {
     const db = getAdapterSync();
     const now = Date.now();
@@ -111,6 +182,10 @@ export function writeThinking(changes) {
 
 // Do not open a DB or dirty an idle sql.js database just to check expiry.
 setInterval(() => {
+  if (MEMORY_ONLY) {
+    memoryPrune(Date.now());
+    return;
+  }
   try {
     const db = getAdapterSync();
     const now = Date.now();
