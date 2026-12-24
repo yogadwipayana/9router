@@ -1,25 +1,11 @@
 import { NextResponse } from "next/server";
 import { createProxyPool } from "@/models";
 import { buildCloudflareWorkerUploadRequest } from "@/lib/cloudflare-worker-upload";
+import { relayHeaderFilterSource } from "@/lib/network/relayHeaders";
 
 // Relay worker source code deployed to Cloudflare
 const RELAY_WORKER_CODE = `
-const DROP_HEADERS = new Set([
-  "host",
-  "connection",
-  "keep-alive",
-  "proxy-authenticate",
-  "proxy-authorization",
-  "proxy-connection",
-  "te",
-  "trailer",
-  "transfer-encoding",
-  "upgrade",
-  "content-length",
-  "x-relay-target",
-  "x-relay-path",
-  "x-real-ip",
-]);
+${relayHeaderFilterSource(["cf-"])}
 
 export default {
   async fetch(request, env, ctx) {
@@ -36,8 +22,7 @@ export default {
     const targetUrl = target.replace(/\\/$/, "") + relayPath;
     const headers = new Headers();
     for (const [key, value] of request.headers) {
-      const name = key.toLowerCase();
-      if (DROP_HEADERS.has(name) || name.startsWith("cf-") || name.startsWith("x-forwarded-")) continue;
+      if (!relayForwardable(key)) continue;
       headers.set(key, value);
     }
 

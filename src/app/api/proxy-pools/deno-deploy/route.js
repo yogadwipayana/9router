@@ -1,9 +1,11 @@
 import { NextResponse } from "next/server";
 import { createProxyPool } from "@/models";
+import { relayHeaderFilterSource } from "@/lib/network/relayHeaders";
 
 const DENO_V2_API = "https://api.deno.com/v2";
 
-const DENO_RELAY_CODE = `Deno.serve(async (request) => {
+const DENO_RELAY_CODE = `${relayHeaderFilterSource()}
+Deno.serve(async (request) => {
   const target = request.headers.get("x-relay-target");
   const relayPath = request.headers.get("x-relay-path") || "/";
 
@@ -15,10 +17,10 @@ const DENO_RELAY_CODE = `Deno.serve(async (request) => {
   }
 
   const targetUrl = target.replace(/\\/$/, "") + relayPath;
-  const newHeaders = new Headers(request.headers);
-  newHeaders.delete("x-relay-target");
-  newHeaders.delete("x-relay-path");
-  newHeaders.delete("host");
+  const newHeaders = new Headers();
+  for (const [k, v] of request.headers) {
+    if (relayForwardable(k)) newHeaders.set(k, v);
+  }
 
   const init = {
     method: request.method,

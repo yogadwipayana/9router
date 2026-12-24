@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { createProxyPool } from "@/models";
+import { relayHeaderFilterSource } from "@/lib/network/relayHeaders";
 
 const VERCEL_API = "https://api.vercel.com";
 
@@ -8,6 +9,7 @@ const VERCEL_API = "https://api.vercel.com";
 const RELAY_FUNCTION_CODE = `
 export const config = { runtime: "edge" };
 
+${relayHeaderFilterSource()}
 export default async function handler(req) {
   const target = req.headers.get("x-relay-target");
   const relayPath = req.headers.get("x-relay-path") || "/";
@@ -21,10 +23,9 @@ export default async function handler(req) {
   const targetUrl = target.replace(/\\/$/, "") + relayPath;
 
   const rawHeaders = {};
-  for (const [k, v] of req.headers.entries()) rawHeaders[k] = v;
-  delete rawHeaders["x-relay-target"];
-  delete rawHeaders["x-relay-path"];
-  delete rawHeaders["host"];
+  for (const [k, v] of req.headers.entries()) {
+    if (relayForwardable(k)) rawHeaders[k] = v;
+  }
 
   const response = await fetch(targetUrl, {
     method: req.method,

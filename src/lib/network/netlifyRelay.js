@@ -14,6 +14,7 @@
 // default endpoint: <site>/.netlify/functions/relay.
 
 import { createHash } from "node:crypto";
+import { relayHeaderFilterSource } from "./relayHeaders.js";
 
 export const NETLIFY_API = "https://api.netlify.com/api/v1";
 export const NETLIFY_FUNCTION_NAME = "relay";
@@ -26,7 +27,8 @@ export const NETLIFY_FUNCTION_PATH = "/.netlify/functions/relay";
 // cannot-unmarshal-object-into-Go-struct-field (502).
 // Response shape mirrors the Vercel/Cloudflare/Deno relays: relay headers
 // stripped, status/body passed through.
-export const NETLIFY_RELAY_FUNCTION_CODE = `exports.handler = async (event) => {
+export const NETLIFY_RELAY_FUNCTION_CODE = `${relayHeaderFilterSource()}
+exports.handler = async (event) => {
   const headers = {};
   for (const [k, v] of Object.entries(event.headers || {})) {
     headers[k.toLowerCase()] = v;
@@ -44,12 +46,9 @@ export const NETLIFY_RELAY_FUNCTION_CODE = `exports.handler = async (event) => {
   }
 
   const targetUrl = target.replace(/\\/$/, "") + relayPath;
-  const forwardHeaders = { ...event.headers };
-  for (const k of Object.keys(forwardHeaders)) {
-    const lower = k.toLowerCase();
-    if (lower === "x-relay-target" || lower === "x-relay-path" || lower === "host") {
-      delete forwardHeaders[k];
-    }
+  const forwardHeaders = {};
+  for (const [k, v] of Object.entries(event.headers || {})) {
+    if (relayForwardable(k)) forwardHeaders[k] = v;
   }
 
   try {
