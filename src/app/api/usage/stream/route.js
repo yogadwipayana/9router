@@ -2,12 +2,14 @@ import { getUsageStats, statsEmitter, getActiveRequests, getActiveProviders } fr
 
 export const dynamic = "force-dynamic";
 
-export async function GET() {
+export async function GET(request) {
+  const signal = request?.signal;
   const encoder = new TextEncoder();
-  const state = { closed: false, keepalive: null, send: null, sendActivity: null };
+  const state = { closed: false, keepalive: null, onAbort: null, send: null, sendActivity: null };
   const cleanup = () => {
     if (state.closed) return;
     state.closed = true;
+    signal?.removeEventListener("abort", state.onAbort);
     if (state.send) {
       statsEmitter.off("update", state.send);
       statsEmitter.off("pending", state.send);
@@ -18,7 +20,17 @@ export async function GET() {
 
   const stream = new ReadableStream({
     async start(controller) {
+      // Next.js can signal a disconnect without calling the stream's cancel().
+      state.onAbort = () => {
+        if (state.closed) return;
+        cleanup();
+        controller.close();
+      };
+      if (signal?.aborted) return state.onAbort();
+      signal?.addEventListener("abort", state.onAbort, { once: true });
+
       const fail = (error) => {
+        if (state.closed) return;
         cleanup();
         controller.error(error);
       };

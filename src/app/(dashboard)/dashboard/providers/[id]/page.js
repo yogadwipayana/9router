@@ -13,6 +13,7 @@ import { getThinkingLevels } from "open-sse/providers/thinkingLevels.js";
 import { useCopyToClipboard } from "@/shared/hooks/useCopyToClipboard";
 import { useModelCaps } from "@/shared/hooks/useModelCaps";
 import { translate } from "@/i18n/runtime";
+import { mergeCatalogModels, supportsLiveCatalog } from "@/shared/utils/selectableModels";
 import { fetchSuggestedModels } from "@/shared/utils/providerModelsFetcher";
 import { applyQoderModelNames, getProviderCustomModelRows } from "@/shared/utils/providerCustomModels";
 import ModelRow from "./ModelRow";
@@ -34,11 +35,6 @@ const ONE_BY_ONE_DELAY_MS = 1000;
 const CONNECTIONS_PER_PAGE = 10;
 
 const MCODE_LEASE_PROVIDERS = new Set(["minimax-code", "minimax-code-global"]);
-
-// Providers whose registry list is only an offline fallback: the dashboard
-// renders the live per-connection catalog from GET /api/providers/[id]/models
-// when one resolves, and falls back to the static rows otherwise.
-const LIVE_MODEL_CATALOG_PROVIDERS = new Set(["cursor", "zed", "claude", "commandcode", "antigravity"]);
 
 const AUTO_PING_SETTINGS_KEYS = {
   claude: "claudeAutoPing",
@@ -91,7 +87,9 @@ export default function ProviderDetailPage() {
   const [scheduleConnection, setScheduleConnection] = useState(null);
   const [suggestedModels, setSuggestedModels] = useState([]);
   const [liveModels, setLiveModels] = useState([]);
-  // Live-catalog fetch warning/error (surfaced for zed only; cursor behavior unchanged).
+  const [refreshingModels, setRefreshingModels] = useState(false);
+  const [lastModelSync, setLastModelSync] = useState(null);
+  const catalogRequest = useRef(0);
   const [liveModelsError, setLiveModelsError] = useState(null);
   const [kiloFreeModels, setKiloFreeModels] = useState([]);
   const [enabledModelIds, setEnabledModelIds] = useState([]);
@@ -178,10 +176,18 @@ export default function ProviderDetailPage() {
   const supportsReconnect = isOAuth && !RECONNECT_UNSUPPORTED_PROVIDERS.has(providerId);
   const isFreeNoAuth = !!FREE_PROVIDERS[providerId]?.noAuth;
   const staticModels = getModelsByProviderId(providerId);
-  const usesLiveModelCatalog = LIVE_MODEL_CATALOG_PROVIDERS.has(providerId) || isHostedGatewayProvider(providerId);
-  const models = usesLiveModelCatalog && liveModels.length > 0
-    ? liveModels
-    : applyQoderModelNames(staticModels, customModels, getProviderAlias(providerId));
+  // Hosted 9Router gateways (9router, 9capn, 9router-go) have no synced catalog, so
+  // the account's live list is read straight from GET /api/providers/[id]/models.
+  const isHostedGateway = isHostedGatewayProvider(providerId);
+  const catalogConnection = connections.find((conn) => conn.provider === providerId
+    && (supportsLiveCatalog(conn) || (isHostedGateway && conn.isActive !== false)));
+  const catalogId = catalogConnection?.id;
+  const catalogUpdatedAt = catalogConnection?.updatedAt;
+  // Only synced catalogs accept a forced sync (POST); a hosted gateway is simply re-read (GET).
+  const catalogSyncable = !!catalogConnection && supportsLiveCatalog(catalogConnection);
+  const models = applyQoderModelNames(
+    catalogId && liveModels.length ? liveModels : staticModels, customModels, getProviderAlias(providerId)
+  );
   const providerAlias = getProviderAlias(providerId);
   
   const isOpenAICompatible = isOpenAICompatibleProvider(providerId);
@@ -321,12 +327,12 @@ export default function ProviderDetailPage() {
 
   // Fetch free models from Kilo API for kilocode provider
   useEffect(() => {
-    if (providerId !== "kilocode") return;
+    if (providerId !== "kilocode" || loading || catalogId) return;
     fetch("/api/providers/kilo/free-models")
       .then((res) => res.json())
       .then((data) => { if (data.models?.length) setKiloFreeModels(data.models); })
-      .catch(() => {});
-  }, [providerId]);
+      .catch((error) => console.warn("Failed to load free models", error.name));
+  }, [providerId, loading, catalogId]);
 
   const fetchConnections = useCallback(async () => {
     try {
@@ -500,57 +506,55 @@ export default function ProviderDetailPage() {
     fetchCustomModels();
   }, [fetchConnections, fetchAliases, fetchEnabledModels, fetchCustomModels]);
 
-  // Live per-connection catalogs (cursor, 9router, zed): these providers expose
-  // account-specific model catalogs that change frequently. Load the active
-  // account's live catalog for the dashboard; the static registry remains the
-  // fallback while the request is pending or unavailable. Fires only when the
-  // provider id or connection list changes — no polling, no loop.
-  // Cursor/9router path is unchanged; zed adds error surfacing.
-  useEffect(() => {
-    if (!usesLiveModelCatalog) {
+  // Live catalogs (synced providers and hosted 9Router gateways): the static registry
+  // stays the fallback while the request is pending or unavailable.
+  const loadCatalog = useCallback(async (force = false) => {
+    const requestId = ++catalogRequest.current;
+    setRefreshingModels(!!catalogId);
+    setLiveModelsError(null);
+    if (!force) {
       setLiveModels([]);
-      return;
+      setLastModelSync(null);
     }
-
-    const connection = connections.find((item) => item.isActive !== false);
-    if (!connection?.id) {
-      setLiveModels([]);
-      if (providerId === "zed") setLiveModelsError(null);
-      return;
-    }
-
-    let cancelled = false;
-    if (providerId === "zed") setLiveModelsError(null);
-    fetch(`/api/providers/${connection.id}/models`, { cache: "no-store" })
-      .then(async (res) => ({ ok: res.ok, data: await res.json().catch(() => null) }))
-      .then(({ ok, data }) => {
-        if (cancelled) return;
-        if (ok && Array.isArray(data?.models) && data.models.length > 0) {
-          setLiveModels(data.models);
-          if (providerId === "zed" && data?.warning) setLiveModelsError(data.warning);
-          return;
-        }
-        if (providerId === "zed") {
-          setLiveModels([]);
-          setLiveModelsError(data?.warning || data?.error || "Zed returned no live models.");
-        }
-      })
-      .catch(() => {
-        if (!cancelled && providerId === "zed") {
-          setLiveModels([]);
-          setLiveModelsError("Failed to reach the Zed model catalog.");
-        }
+    if (!catalogId) return;
+    try {
+      const response = await fetch(`/api/providers/${encodeURIComponent(catalogId)}/models`, {
+        method: force && catalogSyncable ? "POST" : "GET", cache: "no-store",
       });
+      const data = await response.json();
+      if (requestId !== catalogRequest.current) return;
+      if (!response.ok || data.provider !== providerId) throw new Error(data.error || "Could not load models");
+      if (data.warning) setLiveModelsError(data.warning);
+      if (data.syncedAt) setLastModelSync(data.syncedAt);
+      if (!data.models?.length) return;
+      const prefixed = ["nous", "qoder", "qoder-cn"].includes(providerId);
+      const models = data.models.map((model) => prefixed && model.id.startsWith(`${providerId}/`)
+        ? { ...model, id: model.id.slice(providerId.length + 1) }
+        : model);
+      setLiveModels(mergeCatalogModels(providerId, models));
+    } catch (error) {
+      if (requestId === catalogRequest.current) setLiveModelsError(error.message);
+    } finally {
+      if (requestId === catalogRequest.current) setRefreshingModels(false);
+    }
+  }, [catalogId, catalogSyncable, providerId]);
 
-    return () => { cancelled = true; };
-  }, [providerId, connections, usesLiveModelCatalog]);
+  useEffect(() => {
+    loadCatalog();
+    return () => { catalogRequest.current++; };
+  }, [loadCatalog, catalogUpdatedAt]);
 
   // Fetch suggested models from provider's public API (if configured)
   useEffect(() => {
     const fetcher = (OAUTH_PROVIDERS[providerId] || APIKEY_PROVIDERS[providerId] || FREE_PROVIDERS[providerId] || FREE_TIER_PROVIDERS[providerId])?.modelsFetcher;
-    if (!fetcher) return;
-    fetchSuggestedModels(fetcher).then(setSuggestedModels);
-  }, [providerId]);
+    setSuggestedModels([]);
+    if (loading || !fetcher || catalogId) return;
+    let cancelled = false;
+    fetchSuggestedModels(fetcher).then((models) => {
+      if (!cancelled) setSuggestedModels(models);
+    });
+    return () => { cancelled = true; };
+  }, [providerId, loading, catalogId]);
 
   const handleSetAlias = async (modelId, alias, providerAliasOverride = providerAlias) => {
     const fullModel = `${providerAliasOverride}/${modelId}`;
@@ -629,7 +633,7 @@ export default function ProviderDetailPage() {
 
     setImportingQoderModels(true);
     try {
-      const res = await fetch(`/api/providers/${activeConnection.id}/models`);
+      const res = await fetch(`/api/providers/${activeConnection.id}/models`, { cache: "no-store" });
       const data = await res.json();
       if (!res.ok) {
         alert(data.error || translate("Failed to fetch models"));
@@ -703,7 +707,7 @@ export default function ProviderDetailPage() {
     }
     setImportingClineModels(true);
     try {
-      const res = await fetch(`/api/providers/${activeConnection.id}/models`);
+      const res = await fetch(`/api/providers/${activeConnection.id}/models`, { cache: "no-store" });
       const data = await res.json();
       if (!res.ok) {
         alert(data.error || translate("Failed to fetch models"));
@@ -1898,7 +1902,19 @@ export default function ProviderDetailPage() {
             ].filter((m) => { const k = getModelKind(m); return !k || k === "llm"; }).map((m) => m.id);
             const disabledIds = allIds.filter((id) => !enabledModelIds.includes(id));
             return (
-              <div className="flex gap-2">
+              <div className="flex flex-wrap items-center gap-2">
+                {catalogId && (
+                  <>
+                    {lastModelSync && (
+                      <span className="text-xs text-text-muted">
+                        {translate("Last sync")} {new Date(lastModelSync).toLocaleString()}
+                      </span>
+                    )}
+                    <Button size="sm" variant="secondary" icon="refresh" disabled={refreshingModels} onClick={() => loadCatalog(true)}>
+                      {refreshingModels ? translate("Syncing...") : translate("Refresh")}
+                    </Button>
+                  </>
+                )}
                 {disabledIds.length > 0 && (
                   <Button size="sm" variant="secondary" icon="restart_alt" onClick={() => handleEnableAll(disabledIds)}>
                     Active All
@@ -1942,7 +1958,7 @@ export default function ProviderDetailPage() {
             })()}
           </div>
         )}
-        {providerId === "zed" && !!liveModelsError && (
+        {!!liveModelsError && (
           <p className="text-xs text-red-500 mb-3 break-words">{liveModelsError}</p>
         )}
         {renderModelsSection()}

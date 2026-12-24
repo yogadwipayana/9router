@@ -81,7 +81,7 @@ export {
 // Usage
 export {
   statsEmitter, trackPendingRequest, getActiveRequests, getActiveProviders,
-  saveRequestUsage, getUsageHistory, getUsageStats, getChartData,
+  saveRequestUsage, getUsageHistory, getUsageStats, getKeyUsage, getChartData,
   appendRequestLog, getRecentLogs, resetUsageData, resetUsageForOwner,
 } from "./repos/usageRepo.js";
 
@@ -206,6 +206,8 @@ export async function importDb(payload) {
     if (payload.mitmAlias !== undefined) kvScopes.push("'mitmAlias'");
     if (payload.enabledModels !== undefined) kvScopes.push("'enabledModels'");
     if (payload.enabledProviders !== undefined) kvScopes.push("'enabledProviders'");
+    // The cached model catalogs belong to the connections being replaced.
+    if (payload.providerConnections !== undefined) kvScopes.push("'providerModels'");
     if (kvScopes.length > 0) {
       db.run(`DELETE FROM kv WHERE scope IN (${kvScopes.join(", ")})`);
     }

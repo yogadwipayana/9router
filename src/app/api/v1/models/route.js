@@ -12,6 +12,8 @@ import {
   OAUTH_PROVIDERS,
 } from "@/shared/constants/providers";
 import { getProviderConnections, getCombos, getCustomModels, getModelAliases, getProviderNodes } from "@/lib/localDb";
+import { readProviderCatalogs } from "@/lib/db/repos/connectionsRepo.js";
+import { activeCatalogProviders, catalogModelsByProvider, selectCatalogAccount, supportsLiveCatalog } from "@/shared/utils/selectableModels";
 import { getEnabledModels, getEnabledProviders, isProviderEnabled } from "@/lib/disabledModelsDb";
 import { getKeyAccessContext, filterModelsListForKey } from "@/sse/services/keyAccess.js";
 import { resolveKiroModels } from "open-sse/services/kiroModels.js";
@@ -27,6 +29,8 @@ import { resolveZedModels } from "open-sse/shared/zedAuth.js";
 import { resolveCommandCodeModels } from "open-sse/services/commandcodeModels.js";
 import { resolveOpencodeFreeModels } from "open-sse/services/opencodeModels.js";
 import { resolveMiniMaxModels } from "open-sse/services/minimaxModels.js";
+import { resolveCodeBuddyModels } from "open-sse/services/codebuddyModels.js";
+import { installCodeBuddyMetadataSource } from "open-sse/providers/codebuddyMetadataOverride.js";
 import { updateProviderCredentials } from "@/sse/services/tokenRefresh";
 import { resolveConnectionProxyConfig } from "@/lib/network/connectionProxy";
 import { createConnectionFetch } from "@/lib/network/connectionFetch.js";
@@ -75,6 +79,41 @@ function comboSeatCapabilities(seat) {
   return getCapabilitiesForModel(ALIAS_TO_PROVIDER_ID[alias] || alias, model);
 }
 
+// opencode is a no-auth free provider, so /v1/models lists it for every caller
+// and every listing would otherwise fan out to opencode.ai. This is the one
+// cache in front of that catalog: the service does the fetch (8s timeout) and
+// the parsing, and an injected fetch bypasses the service's own cache. A good
+// catalog is kept 15 minutes and concurrent callers share one request; a failed
+// or empty refresh keeps the last good catalog and backs off for 30 seconds, so
+// a slow or unreachable vendor is not re-fetched on every listing call.
+const OPENCODE_CACHE_TTL_MS = 15 * 60 * 1000;
+const OPENCODE_ERROR_TTL_MS = 30 * 1000;
+let opencodeModelsCache = { result: null, expiresAt: 0 };
+let opencodeModelsInflight = null;
+
+export function resetOpencodeModelsCache() {
+  opencodeModelsCache = { result: null, expiresAt: 0 };
+  opencodeModelsInflight = null;
+}
+
+function fetchOpencodeLiveModels() {
+  if (opencodeModelsCache.expiresAt > Date.now()) return Promise.resolve(opencodeModelsCache.result);
+  if (opencodeModelsInflight) return opencodeModelsInflight;
+
+  opencodeModelsInflight = resolveOpencodeFreeModels((url, init) => fetch(url, init))
+    .catch(() => null)
+    .then((result) => {
+      opencodeModelsCache = result
+        ? { result, expiresAt: Date.now() + OPENCODE_CACHE_TTL_MS }
+        : { result: opencodeModelsCache.result, expiresAt: Date.now() + OPENCODE_ERROR_TTL_MS };
+      return opencodeModelsCache.result;
+    })
+    .finally(() => {
+      opencodeModelsInflight = null;
+    });
+  return opencodeModelsInflight;
+}
+
 // Per-provider live model resolvers. Each receives a connection record and
 // returns { models: [{ id, name? }, ...] } | null on failure.
 // Adding a provider here makes /v1/models prefer the live catalog for it.
@@ -94,16 +133,38 @@ function hostedGatewayResolver(providerId) {
     }, proxy);
     if (!response.ok) return null;
     const data = await response.json();
-    const models = parseOpenAIStyleModels(data);
+    // A remote list: drop rows without a usable id, which would otherwise
+    // break the whole listing.
+    const rows = parseOpenAIStyleModels(data);
+    const models = Array.isArray(rows) ? rows.filter((m) => typeof m?.id === "string" && m.id.trim()) : [];
     return models.length ? { models } : null;
   };
 }
 
+const codeBuddyLiveResolver = (providerId) => async (conn) => {
+  installCodeBuddyMetadataSource();
+  const result = await resolveCodeBuddyModels(conn, providerId, {
+    log: console,
+    // The product config and the token refresh both carry the account's
+    // credentials: send them through the connection's own proxy, strict pools
+    // included, never over the direct interface.
+    fetchImpl: await createConnectionFetch(conn),
+    signal: AbortSignal.timeout(8000),
+    onCredentialsRefreshed: async (refreshed) => {
+      await updateProviderCredentials(conn.id, {
+        ...refreshed,
+        existingProviderSpecificData: conn.providerSpecificData || {},
+      });
+    },
+  });
+  return result?.models?.length ? { models: result.models } : null;
+};
+
 const LIVE_MODEL_RESOLVERS = {
   ...Object.fromEntries(HOSTED_GATEWAY_PROVIDER_IDS.map((id) => [id, hostedGatewayResolver(id)])),
-  // Cached + time-bounded in the service: opencode is a no-auth free provider,
-  // so every /v1/models call would otherwise fan out to opencode.ai.
-  opencode: async () => resolveOpencodeFreeModels(),
+  "codebuddy-cn": codeBuddyLiveResolver("codebuddy-cn"),
+  "codebuddy-intl": codeBuddyLiveResolver("codebuddy-intl"),
+  opencode: () => fetchOpencodeLiveModels(),
   minimax: async (conn) => resolveMiniMaxModels(conn, await createConnectionFetch(conn)),
   kiro: async (conn) => {
     const result = await resolveKiroModels({
@@ -287,6 +348,9 @@ const MODEL_TYPE_TO_KIND = {
   stt: "stt",
   imageToText: "imageToText",
   video: "video",
+  // Decision models (e.g. oc/jev-1.13-free) only speak /v1/systemone. Listing
+  // them as LLMs makes clients pick them for chat, where the upstream rejects
+  // the protocol with 400 ModelProtocolUnsupported.
   systemone: "systemone",
 };
 
@@ -325,6 +389,45 @@ function addNoAuthConnections(connections) {
   return [...connections, ...noAuthConnections];
 }
 
+// Catalogs the provider-model scheduler saved (one per provider, shared by its
+// accounts). Hidden-but-routable ids are listed too so chat can reach them.
+async function loadSavedCatalogModels(connections) {
+  try {
+    const catalogs = await readProviderCatalogs(activeCatalogProviders(connections));
+    for (const entry of catalogs.values()) {
+      if (entry.routable?.length) {
+        const visible = new Set(entry.models.map((m) => m.id));
+        for (const id of entry.routable) {
+          if (!visible.has(id)) entry.models.push({ id });
+        }
+      }
+    }
+    return catalogModelsByProvider(catalogs);
+  } catch (error) {
+    console.warn("[models] Failed to load saved catalogs", error.name);
+    return {};
+  }
+}
+
+// One available account of a compatible provider node to list its models with.
+function selectCompatibleAccount(connections, providerId) {
+  return selectCatalogAccount(connections.filter((c) =>
+    c.provider === providerId && c.apiKey && c.providerSpecificData?.baseUrl
+  ));
+}
+
+// The live list replaces the static one: the scheduler's saved catalog when
+// there is one, otherwise the provider's live resolver. The resolver is skipped
+// while the scheduler owns discovery for this provider, and on cross-instance
+// fetches (skipDynamicFetch) to break loops between 9router instances.
+function liveCatalogSource(providerId, conn, savedModels, skipDynamicFetch = false) {
+  const saved = savedModels[providerId];
+  if (saved?.length) return async () => ({ models: saved });
+  const scheduled = globalThis.__routerModelSync && supportsLiveCatalog(conn);
+  if (scheduled || skipDynamicFetch) return null;
+  return LIVE_MODEL_RESOLVERS[providerId] || null;
+}
+
 async function fetchCompatibleModelIds(connection) {
   if (!connection?.apiKey) return [];
 
@@ -357,7 +460,10 @@ async function fetchCompatibleModelIds(connection) {
   try {
     const controller = new AbortController();
     const timeoutId = setTimeout(() => controller.abort(), 5000);
-    const response = await fetch(url, {
+    // The request carries the account's key: honour the connection's proxy,
+    // strict pools included.
+    const connectionFetch = await createConnectionFetch(connection);
+    const response = await connectionFetch(url, {
       method: "GET",
       headers: { ...headers, [INTERNAL_MODELS_FETCH_HEADER]: "1" },
       cache: "no-store",
@@ -496,6 +602,8 @@ export async function buildModelsList(kindFilter, options = {}) {
     console.log("Could not fetch enabled providers");
   }
 
+  const savedModels = await loadSavedCatalogModels(connections);
+
   const activeConnectionByProvider = new Map();
   for (const conn of connections) {
     if (!activeConnectionByProvider.has(conn.provider)) {
@@ -624,7 +732,7 @@ export async function buildModelsList(kindFilter, options = {}) {
         providerModels.map((m) => [m.id, modelKind(m)])
       );
       let liveModelKindById = new Map();
-      let liveCapabilitiesById = new Map();
+      let liveById = new Map();
 
       let rawModelIds = hasExplicitEnabledModels
         ? Array.from(
@@ -636,7 +744,8 @@ export async function buildModelsList(kindFilter, options = {}) {
         )
         : providerModels.map((model) => model.id);
 
-      if (rawModelIds.length === 0 && providerInfo?.modelsFetcher) {
+      // A saved catalog replaces the list below anyway, so skip the public fetch.
+      if (rawModelIds.length === 0 && providerInfo?.modelsFetcher && !savedModels[providerId]?.length) {
         rawModelIds = await fetchSuggestedModelIds(providerInfo.modelsFetcher);
       }
 
@@ -646,28 +755,30 @@ export async function buildModelsList(kindFilter, options = {}) {
         !skipDynamicFetch &&
         !UPSTREAM_CONNECTION_RE.test(providerId)
       ) {
-        rawModelIds = await fetchCompatibleModelIds(conn);
+        rawModelIds = await fetchCompatibleModelIds(selectCompatibleAccount(connections, providerId));
       }
 
       // Config-driven live catalog override (e.g. Kiro returns dynamic
       // -thinking/-agentic variants per account). On failure, fall back to
       // whatever rawModelIds already holds.
-      const liveResolver = LIVE_MODEL_RESOLVERS[providerId];
-      if (liveResolver && !hasExplicitEnabledModels && !skipDynamicFetch) {
+      const liveSource = liveCatalogSource(providerId, conn, savedModels, skipDynamicFetch);
+      if (liveSource && !hasExplicitEnabledModels) {
         try {
-          const live = await liveResolver(conn);
+          const live = await liveSource(conn);
           if (live?.models?.length) {
             rawModelIds = live.models.map((m) => m.id);
             liveModelKindById = new Map(
               live.models
                 .filter((m) => m?.id)
-                .map((m) => [m.id, modelKind(m)])
+                .map((m) => {
+                  // Live catalogs often omit `type`. Keep a known non-LLM
+                  // static classification (e.g. oc/jev-1.13-free is
+                  // systemone-only) instead of treating every live id as chat.
+                  const staticKind = staticModelKindById.get(m.id);
+                  return [m.id, staticKind && staticKind !== LLM_KIND ? staticKind : modelKind(m)];
+                })
             );
-            liveCapabilitiesById = new Map(
-              live.models
-                .filter((m) => m?.id && m.capabilities)
-                .map((m) => [m.id, m.capabilities])
-            );
+            liveById = new Map(live.models.map((m) => [m.id, m]));
           }
         } catch (err) {
           console.log(`Live model fetch failed for ${providerId}: ${err?.message || err}`);
@@ -751,10 +862,23 @@ export async function buildModelsList(kindFilter, options = {}) {
         // { id, name } — no per-model capability data. Fall back to the same
         // pattern-matched capabilities the dashboard uses (useModelCaps.js) so
         // dynamically-discovered LLM models still surface vision/reasoning/search/tools.
-        const liveCaps = liveCapabilitiesById.get(modelId);
+        const liveModel = liveById.get(modelId);
+        const liveCaps = Array.isArray(liveModel?.capabilities) ? null : liveModel?.capabilities;
         const serviceCaps = capabilitiesFromServiceKind(customKind || liveKind);
-        const caps = liveCaps || serviceCaps || (kind === LLM_KIND ? getCapabilitiesForModel(providerId, modelId, catalogProvider) : null);
-        if (caps) model.capabilities = caps;
+        let staticCaps = null;
+        if (!liveCaps && !serviceCaps && kind === LLM_KIND) {
+          staticCaps = getCapabilitiesForModel(providerId, modelId, catalogProvider);
+        }
+        const caps = liveCaps || serviceCaps || staticCaps;
+        if (caps) {
+          model.capabilities = liveModel && kind === LLM_KIND ? {
+            ...caps,
+            ...(Number.isFinite(liveModel.contextLength) && { contextWindow: liveModel.contextLength }),
+            ...(Number.isFinite(liveModel.maxOutputTokens) && { maxOutput: liveModel.maxOutputTokens }),
+            ...(typeof liveModel.isVL === "boolean" && { vision: liveModel.isVL }),
+            ...(typeof liveModel.isReasoning === "boolean" && { reasoning: liveModel.isReasoning }),
+          } : caps;
+        }
         // Token limits under the snake_case names the OpenAI/OpenRouter
         // convention uses. `capabilities.contextWindow` is camelCase and nested,
         // so clients matching context_length find nothing, fall back to guessing
@@ -763,22 +887,22 @@ export async function buildModelsList(kindFilter, options = {}) {
         // Emitted at top level because not every client recurses into nested
         // objects; the camelCase `capabilities` block stays for compatibility.
         if (kind === LLM_KIND || allowAsLlm) {
-          let contextWindow = caps?.contextWindow;
-          let maxOutput = caps?.maxOutput;
+          let contextWindow = model.capabilities?.contextWindow;
+          let maxOutput = model.capabilities?.maxOutput;
           // Live-catalog and service-kind capabilities are usually partial
           // (often just { tools: true }), so fill the gaps from the static
           // table rather than emitting null and leaving clients to guess.
-          if (!Number.isFinite(contextWindow) || !Number.isFinite(maxOutput)) {
-            const fallback = getCapabilitiesForModel(providerId, modelId, catalogProvider);
-            if (!Number.isFinite(contextWindow)) contextWindow = fallback.contextWindow;
-            if (!Number.isFinite(maxOutput)) maxOutput = fallback.maxOutput;
+          if ((!Number.isFinite(contextWindow) || !Number.isFinite(maxOutput)) && !staticCaps) {
+            staticCaps = getCapabilitiesForModel(providerId, modelId, catalogProvider);
+            if (!Number.isFinite(contextWindow)) contextWindow = staticCaps.contextWindow;
+            if (!Number.isFinite(maxOutput)) maxOutput = staticCaps.maxOutput;
           }
           if (Number.isFinite(contextWindow)) model.context_length = contextWindow;
           if (Number.isFinite(maxOutput)) model.max_completion_tokens = maxOutput;
           // Selectable reasoning levels (the set the dashboard picker shows) so clients
           // can build their effort selector from the gateway instead of keeping a
           // per-model table. Omitted when the model has no reasoning.
-          const thinkingLevels = getThinkingLevels(providerId, modelId);
+          const thinkingLevels = getThinkingLevels(providerId, modelId, staticCaps);
           if (Array.isArray(thinkingLevels) && thinkingLevels.length > 0) model.thinking_levels = thinkingLevels;
         }
         models.push(model);
@@ -846,7 +970,7 @@ async function fetchSuggestedModelIds(fetcher) {
   if (!filter) return [];
 
   try {
-    const response = await fetch(fetcher.url, { cache: "no-store" });
+    const response = await fetch(fetcher.url, { cache: "no-store", signal: AbortSignal.timeout(8000) });
     if (!response.ok) return [];
     const data = await response.json();
     const rawModels = parseOpenAIStyleModels(data);
@@ -894,6 +1018,7 @@ export async function buildModelManagementCatalog() {
   } catch (error) {
     console.log("Could not fetch providers for model catalog:", error);
   }
+  const savedModels = await loadSavedCatalogModels(connections);
 
   let customModels = [];
   try {
@@ -966,18 +1091,19 @@ export async function buildModelManagementCatalog() {
         )
       : providerModels.map((model) => model.id);
 
-    if (rawModelIds.length === 0 && providerInfo?.modelsFetcher) {
+    if (rawModelIds.length === 0 && providerInfo?.modelsFetcher && !savedModels[providerId]?.length) {
       rawModelIds = await fetchSuggestedModelIds(providerInfo.modelsFetcher);
     }
 
     if (isCompatibleProvider && rawModelIds.length === 0 && !UPSTREAM_CONNECTION_RE.test(providerId)) {
-      rawModelIds = await fetchCompatibleModelIds(conn);
+      rawModelIds = await fetchCompatibleModelIds(selectCompatibleAccount(connections, providerId));
     }
 
-    const liveResolver = LIVE_MODEL_RESOLVERS[providerId];
-    if (liveResolver && !hasExplicitEnabledModels) {
+    // Same source as /v1/models, so the models offered here are the ones it lists.
+    const liveSource = liveCatalogSource(providerId, conn, savedModels);
+    if (liveSource && !hasExplicitEnabledModels) {
       try {
-        const live = await liveResolver(conn);
+        const live = await liveSource(conn);
         if (live?.models?.length) {
           rawModelIds = live.models.map((model) => model.id);
         }

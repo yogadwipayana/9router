@@ -81,7 +81,6 @@ graphify-out/*
 .docs/
 .repo/
 .script/
-.codegraph/
 .PR/
 .next-analyze/*
 
