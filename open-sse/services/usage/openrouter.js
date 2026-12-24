@@ -30,11 +30,18 @@ const nextUtcMidnight = () => {
   return tomorrow.toISOString();
 };
 
+// The dashboard waits on these probes; bound them like the other quota readers.
+const USAGE_TIMEOUT_MS = 10_000;
+
 /**
  * Fetch through the connection's proxy config when present.
  */
 async function fetchUsage(url, apiKey, proxyOptions) {
-  return proxyAwareFetch(url, { method: "GET", headers: authHeaders(apiKey) }, proxyOptions);
+  return proxyAwareFetch(url, {
+    method: "GET",
+    headers: authHeaders(apiKey),
+    signal: AbortSignal.timeout(USAGE_TIMEOUT_MS),
+  }, proxyOptions);
 }
 
 /**
