@@ -130,7 +130,7 @@ const getStaticProviderModels = (providerId) =>
   }));
 
 const REQUEST_TIMEOUT_MS = 15_000;
-const DIRECT_RESOLVERS = new Set(["github", "kiro", "cline", "clinepass", "cursor", "zed"]);
+const DIRECT_RESOLVERS = new Set(["github", "kiro", "cline", "clinepass", "cursor"]);
 
 async function catalogProxy(connection) {
   const proxy = await resolveConnectionProxyConfig(connection.providerSpecificData || {});
@@ -444,7 +444,12 @@ const PROVIDER_MODELS_CONFIG = {
         const result = await resolveZedModels({
           accessToken: connection.accessToken,
           providerSpecificData: connection.providerSpecificData || {},
-        }, { config: ZED_HOSTED_CONFIG, forceRefresh: true, signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS) });
+        }, {
+          config: ZED_HOSTED_CONFIG,
+          forceRefresh: true,
+          signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+          proxyOptions: await catalogProxy(connection),
+        });
         const models = (result?.models || [])
           .filter((m) => m && !m.isDisabled)
           .map((m) => ({

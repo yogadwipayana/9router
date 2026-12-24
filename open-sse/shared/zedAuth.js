@@ -319,6 +319,7 @@ export async function zedLlmFetch(credentials, path, options = {}) {
   const url = zedUrl(config, "llmBaseUrl", path, ZED_LLM_BASE_URL);
   const buildRequest = async (forceRefresh) => {
     const token = await fetchZedLlmToken(credentials, { ...options, forceRefresh });
+    // Same proxy as the token exchange: the LLM call carries the account's token too.
     return proxyAwareFetch(url, {
       ...options.fetchOptions,
       headers: {
@@ -326,7 +327,7 @@ export async function zedLlmFetch(credentials, path, options = {}) {
         Authorization: `Bearer ${token}`,
       },
       signal: options.signal ?? undefined,
-    });
+    }, options.proxyOptions ?? null);
   };
 
   let response = await buildRequest(false);

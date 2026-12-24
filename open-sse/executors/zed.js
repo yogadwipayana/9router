@@ -258,6 +258,7 @@ class ZedExecutor extends BaseExecutor {
     const response = await zedLlmFetch(credentials, "/completions", {
       config: this.config,
       signal,
+      proxyOptions,
       fetchOptions: {
         method: "POST",
         headers: {
