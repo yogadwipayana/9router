@@ -72,8 +72,9 @@ export async function PATCH(request) {
       }
     }
 
-    const updatedPricing = await updatePricing(body);
-    return NextResponse.json(updatedPricing);
+    await updatePricing(body);
+    // Same merged shape as GET/DELETE: the page replaces its whole table with this.
+    return NextResponse.json(await getPricing());
   } catch (error) {
     console.error("Error updating pricing:", error);
     return NextResponse.json(

@@ -9,6 +9,7 @@ import {
 } from "@/shared/constants/providers";
 import { useHeaderSearchStore } from "@/store/headerSearchStore";
 import { useNotificationStore } from "@/store/notificationStore";
+import { applyEdits, buildPricingPayload, getFieldValue, removeEdit, setEdit } from "./utils";
 
 const PRICING_FIELDS = [
   { key: "input",  label: "Input" },
@@ -24,10 +25,6 @@ function getEnabledGroups(catalog) {
     .filter((g) => g.models.length > 0);
 }
 
-function getFieldValue(pricingData, providerAlias, modelId, field) {
-  return pricingData?.[providerAlias]?.[modelId]?.[field] ?? 0;
-}
-
 // ── main page ─────────────────────────────────────────────────────────────────
 
 export default function PricingPage() {
@@ -35,7 +32,9 @@ export default function PricingPage() {
   const [pricingData, setPricingData] = useState({});
   const [loading, setLoading]         = useState(true);
   const [saving, setSaving]           = useState(false);
-  const [dirty, setDirty]             = useState(false);
+  // unsaved changes only: { [providerAlias]: { [modelId]: { [field]: number } } }
+  const [edits, setEdits]             = useState({});
+  const dirty                         = Object.keys(edits).length > 0;
 
   const notifySuccess    = useNotificationStore((s) => s.success);
   const notifyError      = useNotificationStore((s) => s.error);
@@ -62,7 +61,7 @@ export default function PricingPage() {
 
       setGroups(getEnabledGroups(catalogJson));
       setPricingData(pricing);
-      setDirty(false);
+      setEdits({});
     } catch {
       notifyError("Failed to load data");
     } finally {
@@ -80,18 +79,10 @@ export default function PricingPage() {
   const handleChange = useCallback((providerAlias, modelId, field, value) => {
     const num = parseFloat(value);
     if (isNaN(num) || num < 0) return;
-    setPricingData((prev) => ({
-      ...prev,
-      [providerAlias]: {
-        ...(prev[providerAlias] ?? {}),
-        [modelId]: {
-          ...(prev[providerAlias]?.[modelId] ?? {}),
-          [field]: num,
-        },
-      },
-    }));
-    setDirty(true);
+    setEdits((prev) => setEdit(prev, providerAlias, modelId, field, num));
   }, []);
+
+  const displayedPricing = useMemo(() => applyEdits(pricingData, edits), [pricingData, edits]);
 
   // ── save ─────────────────────────────────────────────────────────────────────
 
@@ -101,11 +92,11 @@ export default function PricingPage() {
       const res = await fetch("/api/pricing", {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(pricingData),
+        body: JSON.stringify(buildPricingPayload(pricingData, edits)),
       });
       if (!res.ok) throw new Error((await res.json()).error);
       setPricingData(await res.json());
-      setDirty(false);
+      setEdits({});
       notifySuccess("Pricing saved");
     } catch (err) {
       notifyError(err.message || "Failed to save pricing");
@@ -124,6 +115,7 @@ export default function PricingPage() {
       );
       if (!res.ok) throw new Error((await res.json()).error);
       setPricingData(await res.json());
+      setEdits((prev) => removeEdit(prev, providerAlias, modelId));
       notifySuccess("Pricing reset to defaults");
     } catch (err) {
       notifyError(err.message || "Failed to reset pricing");
@@ -252,7 +244,7 @@ export default function PricingPage() {
             <ProviderPricingCard
               key={group.provider.id}
               group={group}
-              pricingData={pricingData}
+              pricingData={displayedPricing}
               onChange={handleChange}
               onResetModel={handleResetModel}
             />
@@ -405,6 +397,8 @@ function ModelPricingRow({ model, providerAlias, pricingData, onChange, onReset 
   const handleBlur = (field, value) => {
     const num = parseFloat(value);
     if (!isNaN(num) && num >= 0) {
+      // leaving a field without changing it is not an edit
+      if (num === getFieldValue(pricingData, providerAlias, model.id, field)) return;
       onChange(providerAlias, model.id, field, num);
     } else {
       // revert draft to stored value
