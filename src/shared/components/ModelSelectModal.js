@@ -480,12 +480,14 @@ export default function ModelSelectModal({
       }
     });
 
-    // Same gate as /v1/models and chat routing: the provider must be switched on,
-    // then only its enabled models are kept. Both are stored under the UI alias, the
-    // provider id or, for compatible nodes, the node's prefix.
+    // Same gate as chat routing: the provider must be switched on, then only its
+    // enabled models are kept. Both are stored under the UI alias, the provider id or,
+    // for compatible nodes, the node's prefix. Only chat enforces the provider switch,
+    // so pickers for other kinds go by the model allowlist alone.
     Object.entries(groups).forEach(([providerId, group]) => {
       const keys = [...new Set([getProviderAlias(providerId), providerId, group.alias])].filter(Boolean);
-      if (!keys.some((key) => enabledProviders[key] === true)) {
+      const isChatPicker = !kindFilter || kindFilter === "llm";
+      if (isChatPicker && !keys.some((key) => enabledProviders[key] === true)) {
         delete groups[providerId];
         return;
       }
