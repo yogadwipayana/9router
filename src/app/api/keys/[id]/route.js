@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { getPrisma, hasPrismaDatabaseUrl } from "@/lib/prisma";
 import { validateKeyAccessInput } from "@/shared/utils/keyAccess.js";
 import { validateKeyLimitInput } from "@/shared/utils/keyLimits.js";
+import { requireDashboardApiAccess } from "@/dashboardGuard";
 import { API_KEY_NAME_MAX_LENGTH } from "@/shared/constants/apiKeys.js";
 import { POSTGRES_KEY_LIMITS_UNSUPPORTED } from "@/lib/db/repos/apiKeysRepo.js";
 
@@ -30,6 +31,8 @@ function getPostgresPrisma() {
 
 // GET /api/keys/[id] - Get single key from PostgreSQL/Supabase only
 export async function GET(request, { params }) {
+  const denied = await requireDashboardApiAccess(request);
+  if (denied) return denied;
   try {
     const { id } = await params;
     const key = rowToKey(await getPostgresPrisma().apiKey.findUnique({ where: { id } }));
@@ -45,6 +48,8 @@ export async function GET(request, { params }) {
 
 // PUT /api/keys/[id] - Update key in PostgreSQL/Supabase only
 export async function PUT(request, { params }) {
+  const denied = await requireDashboardApiAccess(request);
+  if (denied) return denied;
   try {
     const { id } = await params;
     const body = await request.json();
@@ -115,6 +120,8 @@ export async function PUT(request, { params }) {
 
 // DELETE /api/keys/[id] - Delete API key from PostgreSQL/Supabase only
 export async function DELETE(request, { params }) {
+  const denied = await requireDashboardApiAccess(request);
+  if (denied) return denied;
   try {
     const { id } = await params;
 

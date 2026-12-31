@@ -145,6 +145,7 @@ export default function ModelSelectModal({
   const [providerNodes, setProviderNodes] = useState([]);
   const [customModels, setCustomModels] = useState([]);
   const [enabledModels, setEnabledModels] = useState({});
+  const [enabledProviders, setEnabledProviders] = useState({});
   // Synced catalogs arrive with the connections (`liveModelsByProvider`); hosted
   // gateways are read live per connection.
   const gatewayModelsByProvider = useHostedGatewayModels(isOpen, filteredActiveProviders);
@@ -211,6 +212,22 @@ export default function ModelSelectModal({
 
   useEffect(() => {
     if (isOpen) fetchEnabledModels();
+  }, [isOpen]);
+
+  const fetchEnabledProviders = async () => {
+    try {
+      const res = await fetch("/api/models/enabled-providers");
+      if (!res.ok) throw new Error(`Failed to fetch enabled providers: ${res.status}`);
+      const data = await res.json();
+      setEnabledProviders(data.enabled || {});
+    } catch (error) {
+      console.error("Error fetching enabled providers:", error);
+      setEnabledProviders({});
+    }
+  };
+
+  useEffect(() => {
+    if (isOpen) fetchEnabledProviders();
   }, [isOpen]);
 
   const allProviders = useMemo(() => ({ ...OAUTH_PROVIDERS, ...FREE_PROVIDERS, ...FREE_TIER_PROVIDERS, ...APIKEY_PROVIDERS }), []);
@@ -463,13 +480,16 @@ export default function ModelSelectModal({
       }
     });
 
-    // Keep only enabled models per provider (enabled set keyed by storage alias OR providerId)
+    // Same gate as /v1/models and chat routing: the provider must be switched on,
+    // then only its enabled models are kept. Both are stored under the UI alias, the
+    // provider id or, for compatible nodes, the node's prefix.
     Object.entries(groups).forEach(([providerId, group]) => {
-      const aliasKey = getProviderAlias(providerId);
-      const configuredEnabledIds = [
-        ...(enabledModels[aliasKey] || []),
-        ...(enabledModels[providerId] || []),
-      ];
+      const keys = [...new Set([getProviderAlias(providerId), providerId, group.alias])].filter(Boolean);
+      if (!keys.some((key) => enabledProviders[key] === true)) {
+        delete groups[providerId];
+        return;
+      }
+      const configuredEnabledIds = keys.flatMap((key) => enabledModels[key] || []);
       // Dynamic passthrough providers have no static model list to seed the
       // enabled-model store. Keep their live catalog selectable until the user
       // explicitly creates an allowlist from the provider page.
@@ -505,7 +525,7 @@ export default function ModelSelectModal({
     });
 
     return groups;
-  }, [filteredActiveProviders, modelAliases, allProviders, providerNodes, customModels, enabledModels, kindFilter, effectiveConnections, deactivatedProviderIds, liveModelsByProvider, gatewayModelsByProvider]);
+  }, [filteredActiveProviders, modelAliases, allProviders, providerNodes, customModels, enabledModels, enabledProviders, kindFilter, effectiveConnections, deactivatedProviderIds, liveModelsByProvider, gatewayModelsByProvider]);
 
   // Parse search query into structured query (regex, positive tokens, negative tokens)
   const parsedQuery = useMemo(() => parseSearchQuery(searchQuery), [searchQuery]);

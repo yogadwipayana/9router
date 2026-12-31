@@ -394,15 +394,6 @@
     "clientId": "Iv1.b507a08c87ecfe98",
     "tokenUrl": "https://github.com/login/oauth/access_token"
   },
-  "gitlab": {
-    "baseUrl": "https://gitlab.com/api/v4/chat/completions",
-    "auth": {
-      "combined": true,
-      "header": "Authorization",
-      "scheme": "bearer"
-    },
-    "format": "openai"
-  },
   "glm-cn": {
     "baseUrl": "https://open.bigmodel.cn/api/coding/paas/v4/chat/completions",
     "headers": {},
@@ -966,6 +957,9 @@
   "vercel-ai-gateway": {
     "baseUrl": "https://ai-gateway.vercel.sh/v1/chat/completions",
     "thinkingFormat": "openai",
+    "quirks": {
+      "reasoningAliasFields": true
+    },
     "retry": {
       "429": 2
     },
@@ -1582,11 +1576,19 @@
   "chatgpt": {
     "baseUrl": "https://api.openai.com/v1/responses",
     "format": "openai-responses",
+    "thinkingFormat": "openai-responses",
     "forceStream": true,
     "headers": {
       "User-Agent": "9Router"
     },
     "clientId": "dynamic_agent_client",
     "tokenUrl": "https://auth.openai.com/api/accounts/oauth/token"
+  },
+  "upstage": {
+    "baseUrl": "https://api.upstage.ai/v1/chat/completions",
+    "quirks": {
+      "dropClientMetadata": true
+    },
+    "format": "openai"
   }
 }

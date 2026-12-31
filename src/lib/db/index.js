@@ -1,5 +1,8 @@
 // Public API barrel — all DB functions
 import { getAdapter } from "./driver.js";
+import {
+  invalidateSettingsCache, retainLegacyOidcIssuer, rotateRestoredPasswordSessions, withoutPasswordInputs,
+} from "./repos/settingsRepo.js";
 import { stringifyJson, parseJson } from "./helpers/jsonCol.js";
 
 // Settings
@@ -188,7 +191,14 @@ export async function importDb(payload) {
   const { usePostgresOperationalData } = await import("../prisma.js");
   const usePostgres = usePostgresOperationalData();
 
-  db.transaction(() => {
+  const passwordChanged = db.transaction(() => {
+    // Compare against the current row before it is replaced. A payload without
+    // settings leaves that row alone, so it must not end sessions either.
+    let changed = false;
+    if (payload.settings !== undefined) {
+      changed = rotateRestoredPasswordSessions(db, payload.settings);
+      retainLegacyOidcIssuer(db, payload.settings?.oidcIssuerUrl);
+    }
     // Wipe tables only when payload includes the corresponding field, so old
     // backups missing newer fields don't silently erase live operational data.
     if (payload.settings !== undefined) db.run(`DELETE FROM settings`);
@@ -214,7 +224,7 @@ export async function importDb(payload) {
 
     // Settings
     if (payload.settings) {
-      db.run(`INSERT INTO settings(id, data) VALUES(1, ?) ON CONFLICT(id) DO UPDATE SET data = excluded.data`, [stringifyJson(payload.settings)]);
+      db.run(`INSERT INTO settings(id, data) VALUES(1, ?) ON CONFLICT(id) DO UPDATE SET data = excluded.data`, [stringifyJson(withoutPasswordInputs(payload.settings))]);
     }
 
     if (payload.providerConnections !== undefined) {
@@ -282,12 +292,11 @@ export async function importDb(payload) {
         }
       }
     }
+    return changed;
   });
-
-  if (payload.settings !== undefined) {
-    const { invalidateSettingsCache } = await import("./repos/settingsRepo.js");
-    invalidateSettingsCache(db);
-  }
+  // Before anything that can await or throw: no request may see the old settings.
+  if (payload.settings !== undefined) invalidateSettingsCache(db);
+  if (passwordChanged) db.flushSync?.();
 
   await importPostgresOperationalTables(payload);
   return await exportDb();

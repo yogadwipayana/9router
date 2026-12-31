@@ -1,8 +1,57 @@
+import { randomUUID } from "node:crypto";
 import { getAdapter } from "../driver.js";
 import { parseJson, stringifyJson } from "../helpers/jsonCol.js";
+import { getMeta, getMetaSync, setMetaSync } from "../helpers/metaStore.js";
+import { isInternalOnlyHost } from "@/shared/utils/ssrfGuard.js";
+
+export const OIDC_MODES = ["oidc", "sso", "both"];
+const PASSWORD_SESSION_VERSION = "dashboardPasswordVersion";
+const LEGACY_OIDC_ISSUER = "legacyOidcIssuer";
+const PENDING_DNS = "pending:";
 
 const DEFAULT_MITM_ROUTER_BASE = "http://localhost:20128";
-const DEFAULT_HEADROOM_URL = process.env.HEADROOM_URL || "http://localhost:8787";
+const LOCAL_HEADROOM_URL = "http://localhost:8787";
+const APPROVED_HEADROOM_URL = "approvedHeadroomUrl";
+const LOCAL_HEADROOM_DEFAULTS = new Set([LOCAL_HEADROOM_URL, "http://127.0.0.1:8787", "http://[::1]:8787"]);
+
+export function normalizeHeadroomUrl(value) {
+  if (typeof value !== "string") return null;
+  const raw = value.trim();
+  if (!/^https?:\/\/[^/]/i.test(raw) || /[\s\\?#@]/.test(raw) || !URL.canParse(raw)) return null;
+  const url = new URL(raw);
+  if (url.port === "0" || /%(?:2f|5c|00|0a|0d)/i.test(url.pathname)) return null;
+  return url.href.replace(/\/+$/, "");
+}
+
+export const DEFAULT_HEADROOM_URL = normalizeHeadroomUrl(process.env.HEADROOM_URL || LOCAL_HEADROOM_URL);
+
+export function configuredHeadroomUrl(value) {
+  return value == null || value === "" ? DEFAULT_HEADROOM_URL : normalizeHeadroomUrl(value);
+}
+
+export async function approvedHeadroomUrl(value) {
+  const url = configuredHeadroomUrl(value);
+  if (!url || url === DEFAULT_HEADROOM_URL || LOCAL_HEADROOM_DEFAULTS.has(url)) return url;
+  try {
+    return await getMeta(APPROVED_HEADROOM_URL) === url ? url : null;
+  } catch {
+    console.error("Failed to read Headroom approval");
+    return null;
+  }
+}
+
+export async function approveCurrentHeadroomUrl(value) {
+  const url = normalizeHeadroomUrl(value);
+  if (!url) return false;
+  const db = await getAdapter();
+  const approved = db.transaction(() => {
+    if (configuredHeadroomUrl(readRaw(db).headroomUrl) !== url) return false;
+    setMetaSync(db, APPROVED_HEADROOM_URL, url);
+    return true;
+  });
+  if (approved) db.flushSync?.();
+  return approved;
+}
 
 const DEFAULT_SETTINGS = {
   cloudEnabled: false,
@@ -77,17 +126,106 @@ const DEFAULT_SETTINGS = {
 // getSettings is called several times per request (auth check, chat handler,
 // per-fallback-iteration) — memoize briefly. Keyed per adapter instance so a
 // DB reset/test harness with a fresh adapter never sees another DB's settings.
+// Lives on globalThis like the adapter itself: the proxy and the route handlers
+// are separate bundles, and with a map each, the login gate would keep reading
+// its own old copy after a settings change made by a route.
+// Every write to the settings row must refresh or invalidate this cache.
 const SETTINGS_TTL_MS = 3000;
-const settingsCache = new WeakMap();
+const settingsCache = (globalThis.__9routerSettingsCache ??= new WeakMap());
 
 export function invalidateSettingsCache(db) {
   if (db) settingsCache.delete(db);
 }
 
-async function readRaw() {
-  const db = await getAdapter();
+function cacheSettings(db, raw) {
+  const value = mergeWithDefaults(raw);
+  settingsCache.set(db, { value, expiresAt: Date.now() + SETTINGS_TTL_MS });
+  // Shallow copy so a caller mutating its result can't poison the cache.
+  return { ...value };
+}
+
+export function withoutPasswordInputs(settings) {
+  if (!settings || (!Object.hasOwn(settings, "currentPassword") && !Object.hasOwn(settings, "newPassword"))) {
+    return settings;
+  }
+  const { currentPassword, newPassword, ...rest } = settings;
+  return rest;
+}
+
+// Always reads the row: writes and session checks compare against this, never the memo.
+function readRaw(db) {
   const row = db.get(`SELECT data FROM settings WHERE id = 1`);
-  return row ? parseJson(row.data, {}) : {};
+  return row ? withoutPasswordInputs(parseJson(row.data, {})) : {};
+}
+
+export class PasswordChangedError extends Error {}
+
+export function assertPasswordUnchanged(settings, expectedHash) {
+  if ((settings.password ?? null) !== expectedHash) {
+    throw new PasswordChangedError("Password changed. Please sign in again.");
+  }
+}
+
+export async function getPasswordSessionVersion(expectedHash) {
+  const version = await getMeta(PASSWORD_SESSION_VERSION);
+  if (expectedHash !== undefined) assertPasswordUnchanged(readRaw(await getAdapter()), expectedHash);
+  return version;
+}
+
+export function rotatePasswordSessions(db) {
+  setMetaSync(db, PASSWORD_SESSION_VERSION, randomUUID());
+}
+
+export function rotateRestoredPasswordSessions(db, settings) {
+  if ((readRaw(db).password ?? null) === (settings?.password ?? null)) return false;
+  rotatePasswordSessions(db);
+  return true;
+}
+
+export function isOidcConfigured(settings) {
+  return [settings?.oidcIssuerUrl, settings?.oidcClientId, settings?.oidcClientSecret]
+    .every(value => typeof value === "string" && value.trim());
+}
+
+function httpsIssuer(value) {
+  const raw = typeof value === "string" ? value.trim() : "";
+  if (!/^https:\/\/[^/]/i.test(raw) || /[\s\\?#]/.test(raw) || !URL.canParse(raw)) return "";
+  const url = new URL(raw);
+  return url.username || url.password ? "" : url.href.replace(/\/+$/, "");
+}
+
+// Record a single upgrade decision, including an empty decision for new installs.
+export async function preserveLegacyOidcIssuer(db) {
+  if (getMetaSync(db, LEGACY_OIDC_ISSUER) !== null) return;
+  const settings = parseJson(db.get(`SELECT data FROM settings WHERE id = 1`)?.data, {});
+  const active = OIDC_MODES.includes(settings?.authMode) && (settings.ssoType || "oidc") === "oidc";
+  const issuer = active && isOidcConfigured(settings) ? httpsIssuer(settings.oidcIssuerUrl) : "";
+  const internal = issuer && await isInternalOnlyHost(new URL(issuer).hostname);
+  const value = internal === null ? PENDING_DNS + issuer : internal ? issuer : "";
+  db.run(`INSERT INTO _meta(key, value) VALUES(?, ?) ON CONFLICT(key) DO NOTHING`,
+    [LEGACY_OIDC_ISSUER, value]);
+}
+
+export async function isLegacyOidcIssuer(issuer) {
+  const candidate = httpsIssuer(issuer.href);
+  if (!candidate) return false;
+  const db = await getAdapter();
+  const stored = getMetaSync(db, LEGACY_OIDC_ISSUER);
+  if (stored !== PENDING_DNS + candidate) return stored === candidate;
+
+  const internal = await isInternalOnlyHost(issuer.hostname);
+  if (internal === null) return false;
+  // A concurrent issuer change must win over a late DNS response.
+  db.run(`UPDATE _meta SET value = ? WHERE key = ? AND value = ?`,
+    [internal ? candidate : "", LEGACY_OIDC_ISSUER, stored]);
+  return getMetaSync(db, LEGACY_OIDC_ISSUER) === candidate;
+}
+
+// A replacement or restore may retire the exception, never grant a new one.
+export function retainLegacyOidcIssuer(db, issuerUrl) {
+  const issuer = httpsIssuer(issuerUrl);
+  db.run(`UPDATE _meta SET value = '' WHERE key = ? AND value NOT IN ('', ?, ?)`,
+    [LEGACY_OIDC_ISSUER, issuer, PENDING_DNS + issuer]);
 }
 
 // Merge raw settings with defaults; backward-compat for missing keys
@@ -106,6 +244,8 @@ export function mergeWithDefaults(raw) {
       }
     }
   }
+  // Switching providers can leave the legacy OIDC-only mode alongside an explicit SAML selection.
+  if (merged.authMode === "oidc" && merged.ssoType === "saml") merged.authMode = "sso";
   if (merged.capacityAdapter && typeof merged.capacityAdapter === "object") {
     for (const capKey of Object.keys(merged.capacityAdapter)) {
       const entry = merged.capacityAdapter[capKey];
@@ -135,22 +275,20 @@ export async function getSettings() {
   const db = await getAdapter();
   const hit = settingsCache.get(db);
   if (hit && hit.expiresAt > Date.now()) return { ...hit.value };
-
-  const row = db.get(`SELECT data FROM settings WHERE id = 1`);
-  const merged = mergeWithDefaults(row ? parseJson(row.data, {}) : {});
-  settingsCache.set(db, { value: merged, expiresAt: Date.now() + SETTINGS_TTL_MS });
-  // Shallow copy so a caller mutating its result can't poison the cache.
-  return { ...merged };
+  return cacheSettings(db, readRaw(db));
 }
 
 // Atomic read-merge-write inside transaction (prevents losing concurrent updates)
-export async function updateSettings(updates) {
+export async function updateSettings(updates, validateUpdate) {
   const db = await getAdapter();
   let next;
+  const passwordUpdate = Object.hasOwn(updates, "password");
   db.transaction(function () {
-    const row = db.get(`SELECT data FROM settings WHERE id = 1`);
-    const current = row ? parseJson(row.data, {}) : {};
+    const current = readRaw(db);
     next = { ...current, ...updates };
+    validateUpdate?.(current, next);
+    if (passwordUpdate) rotatePasswordSessions(db);
+    if (current.oidcIssuerUrl !== next.oidcIssuerUrl) retainLegacyOidcIssuer(db, next.oidcIssuerUrl);
     // Legacy clients edit only the active preset's system text, never its pairs.
     if (typeof updates.customPrompt === "string" && !updates.customPromptConfig) {
       const config = current.customPromptConfig;
@@ -159,14 +297,16 @@ export async function updateSettings(updates) {
       else next.customPromptConfig = legacyPromptConfig(updates.customPrompt);
     }
     if (next.customPromptConfig) delete next.customPrompt;
+    next = withoutPasswordInputs(next);
     db.run(
       `INSERT INTO settings(id, data) VALUES(1, ?) ON CONFLICT(id) DO UPDATE SET data = excluded.data`,
       [stringifyJson(next)],
     );
   });
-  const merged = mergeWithDefaults(next);
-  settingsCache.set(db, { value: merged, expiresAt: Date.now() + SETTINGS_TTL_MS });
-  return { ...merged };
+  // Refresh before flushing: a failed flush must not leave the old settings cached.
+  const merged = cacheSettings(db, next);
+  if (passwordUpdate) db.flushSync?.();
+  return merged;
 }
 
 export async function isCloudEnabled() {
@@ -185,5 +325,5 @@ export async function getCloudUrl() {
 }
 
 export async function exportSettings() {
-  return await readRaw();
+  return readRaw(await getAdapter());
 }

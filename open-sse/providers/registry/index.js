@@ -36,7 +36,6 @@ import p33 from "./fireworks.js";
 import p34 from "./gemini-cli.js";
 import p35 from "./gemini.js";
 import p36 from "./github.js";
-import p37 from "./gitlab.js";
 import p38 from "./glm-cn.js";
 import p39 from "./glm.js";
 import p40 from "./google-pse.js";
@@ -117,7 +116,6 @@ import p110 from "./llm7.js";
 import p111 from "./sambanova.js";
 import p112 from "./tencent.js";
 import p113 from "./morph.js";
-// import p114 from "./devin-cli.js";
 // import p104 from "./windsurf.js";
 import p115 from "./poolside.js";
 import p116 from "./tokenrouter.js";
@@ -158,6 +156,7 @@ import p160 from "./qwencloud.js";
 import p161 from "./desearch.js";
 import p162 from "./google-ai-plan.js";
 import p163 from "./chatgpt.js";
+import p164 from "./upstage.js";
 export default [
   p0,
   p1,
@@ -196,7 +195,6 @@ export default [
   p34,
   p35,
   p36,
-  p37,
   p38,
   p39,
   p40,
@@ -275,7 +273,6 @@ export default [
   p111,
   p112,
   p113,
-  // p114, // devin-cli — hidden, spawns local agent with shell/fs access
   // p104, // windsurf — hidden, no tool calling
   p115,
   p116,
@@ -316,4 +313,5 @@ export default [
   p161,
   p162,
   p163,
+  p164,
 ];

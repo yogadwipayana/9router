@@ -3,6 +3,7 @@ import { getConsistentMachineId } from "@/shared/utils/machineId";
 import { generateApiKeyWithMachine } from "@/shared/utils/apiKey";
 import { getPrisma, hasPrismaDatabaseUrl } from "@/lib/prisma";
 import { v4 as uuidv4 } from "uuid";
+import { requireDashboardApiAccess } from "@/dashboardGuard";
 import { validateKeyLimitInput } from "@/shared/utils/keyLimits.js";
 import { POSTGRES_KEY_LIMITS_UNSUPPORTED } from "@/lib/db/repos/apiKeysRepo.js";
 
@@ -32,7 +33,9 @@ function getPostgresPrisma() {
 }
 
 // GET /api/keys - List API keys from PostgreSQL/Supabase only
-export async function GET() {
+export async function GET(request) {
+  const denied = await requireDashboardApiAccess(request);
+  if (denied) return denied;
   try {
     const rows = await getPostgresPrisma().apiKey.findMany({ orderBy: { createdAt: "asc" } });
     return NextResponse.json({ keys: rows.map(rowToKey) });
@@ -44,6 +47,8 @@ export async function GET() {
 
 // POST /api/keys - Create new API key in PostgreSQL/Supabase only
 export async function POST(request) {
+  const denied = await requireDashboardApiAccess(request);
+  if (denied) return denied;
   try {
     const body = await request.json();
     const { name } = body;

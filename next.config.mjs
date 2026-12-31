@@ -11,6 +11,7 @@ const proxyClientMaxBodySize = process.env.NINEROUTER_PROXY_CLIENT_MAX_BODY_SIZE
 
 /** @type {import('next').NextConfig} */
 const nextConfig = {
+  agentRules: false,
   distDir: process.env.NEXT_DIST_DIR || ".next",
   output: "standalone",
   allowedDevOrigins: ["ai.yogathedev.com"],

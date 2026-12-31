@@ -1,3 +1,4 @@
+import { timingSafeEqual } from "node:crypto";
 import { NextResponse } from "next/server";
 import { getSettings, getApiKeyAccessState } from "@/lib/localDb";
 import { getConsistentMachineId } from "@/shared/utils/machineId";
@@ -14,10 +15,12 @@ async function getCliToken() {
   return cachedCliToken;
 }
 
-async function hasValidCliToken(request) {
+export async function hasValidCliToken(request) {
   const token = request.headers.get(CLI_TOKEN_HEADER);
   if (!token) return false;
-  return token === await getCliToken();
+  const provided = Buffer.from(token);
+  const expected = Buffer.from(await getCliToken());
+  return provided.length === expected.length && timingSafeEqual(provided, expected);
 }
 
 // Public API paths — no auth required (LLM API has its own key auth inside handler).
@@ -100,6 +103,8 @@ const LOCAL_ONLY_PATHS = [
   "/api/cli-tools/cowork-settings",
   "/api/providers/web-login",
   "/api/cli-tools/antigravity-mitm",
+  "/api/cli-tools/deepseek-harness-settings",
+  "/api/cli-tools/managed/",
   "/api/mcp/",
   "/api/tunnel/tailscale-install",
   "/api/tunnel/tailscale-enable",
@@ -116,6 +121,7 @@ const LOCAL_ONLY_PATHS = [
   "/api/oauth/minimax-code-global/lease",
   "/api/auth/reset-password",
   "/api/headroom/start",
+  "/api/headroom/restart",
   "/api/headroom/stop",
   "/api/headroom/proxy",
 ];
@@ -165,6 +171,18 @@ export function isLocalRequest(request) {
   return true;
 }
 
+export function isLocalDashboardRequest(request) {
+  if (!isLocalRequest(request)) return false;
+  const host = request.headers.get("host");
+  if (!isLoopbackHostname(host)) return false;
+  const origin = request.headers.get("origin");
+  if (!origin) return request.method === "GET";
+  const site = request.headers.get("sec-fetch-site");
+  if (site && site !== "same-origin") return false;
+  const url = new URL(origin);
+  return ["http:", "https:"].includes(url.protocol) && url.host === host.toLowerCase();
+}
+
 function isPublicLlmApi(pathname) {
   return PUBLIC_PREFIXES.some((p) => pathname === p || pathname.startsWith(`${p}/`));
 }
@@ -201,15 +219,18 @@ async function canAccessPublicLlmApi(request) {
   return await hasValidApiKey(request);
 }
 
-async function canAccessLocalOnlyRoute(request) {
+// Shared with route handlers that only touch host credentials on some branches
+// (e.g. /api/usage for MiniMax desktop leases), so they can apply the
+// LOCAL_ONLY_PATHS gate to that branch alone.
+export async function canAccessLocalOnlyRoute(request) {
   if (await hasValidCliToken(request)) return true;
   // Browser on host: loopback Host + Origin (blocks tunnel/CSRF) + auth (JWT or requireLogin=false)
   if (isLocalRequest(request) && await isAuthenticated(request)) return true;
   return false;
 }
 
-async function hasValidToken(request) {
-  const token = request.cookies.get("auth_token")?.value;
+export async function hasValidDashboardToken(request) {
+  const token = request.cookies?.get("auth_token")?.value;
   return await verifyDashboardAuthToken(token);
 }
 
@@ -223,10 +244,49 @@ async function loadSettings() {
 }
 
 async function isAuthenticated(request) {
-  if (await hasValidToken(request)) return true;
+  if (await hasValidDashboardToken(request)) return true;
   const settings = await loadSettings();
   if (settings && settings.requireLogin === false) return true;
   return false;
+}
+
+export async function requireDashboardApiAccess(request, headers) {
+  if (await hasValidCliToken(request) || await isAuthenticated(request)) return null;
+  return NextResponse.json({ error: "Unauthorized" }, { status: 401, headers });
+}
+
+export function isHeadroomInstallLog(request) {
+  const url = request.nextUrl ?? new URL(request.url);
+  return url.searchParams.get("log") === "1";
+}
+
+export async function requireHeadroomExtrasAccess(request) {
+  const headers = { "Cache-Control": "no-store" };
+  const readOnly = request.method === "GET" || request.method === "HEAD";
+  if (readOnly && !isHeadroomInstallLog(request)) return requireDashboardApiAccess(request, headers);
+
+  const site = request.headers.get("sec-fetch-site");
+  if ((!site || site === "same-origin") && isLocalDashboardRequest(request)) {
+    return requireDashboardApiAccess(request, headers);
+  }
+  if (!site && !request.headers.get("origin") && isLocalRequest(request) && await hasValidCliToken(request)) return null;
+  return NextResponse.json({ error: "Manage Headroom packages on the 9Router host." }, { status: 403, headers });
+}
+
+// Second check inside the desktop auto-import handlers; proxy() gates the same
+// paths through LOCAL_ONLY_PATHS and ALWAYS_PROTECTED.
+export async function requireLocalAutoImport(request) {
+  const headers = { "Cache-Control": "no-store" };
+  if (!request || !isLocalRequest(request)) {
+    return NextResponse.json(
+      { found: false, error: "Auto-import is only available on the machine running 9Router." },
+      { status: 403, headers }
+    );
+  }
+  // The response carries credentials read from the host. Same rule as
+  // ALWAYS_PROTECTED: never anonymous, even when requireLogin is disabled.
+  if (await hasValidCliToken(request) || await hasValidDashboardToken(request)) return null;
+  return NextResponse.json({ error: "Unauthorized" }, { status: 401, headers });
 }
 
 function isPublicApi(pathname) {
@@ -235,10 +295,7 @@ function isPublicApi(pathname) {
 }
 
 // Shared with src/proxy.js — the mimo login branch must respect dashboard auth.
-// canAccessLocalOnlyRoute is shared with route handlers that only touch host
-// credentials on some branches (e.g. /api/usage for MiniMax desktop leases), so
-// they can apply the LOCAL_ONLY_PATHS gate to that branch alone.
-export { isAuthenticated, canAccessLocalOnlyRoute };
+export { isAuthenticated };
 
 export const __test__ = {
   isLocalRequest,
@@ -261,6 +318,10 @@ export async function proxy(request) {
     return NextResponse.json({ error: "Bad request" }, { status: 400 });
   }
 
+  if (pathname === "/api/headroom/extras") {
+    return (await requireHeadroomExtrasAccess(request)) ?? NextResponse.next();
+  }
+
   // Local-only gate for spawn-capable / host-secret routes.
   if (LOCAL_ONLY_PATHS.some((p) => pathname.startsWith(p))) {
     if (!(await canAccessLocalOnlyRoute(request))) {
@@ -270,7 +331,7 @@ export async function proxy(request) {
 
   // Always protected - require valid JWT or local CLI token (machineId-based)
   if (ALWAYS_PROTECTED.some((p) => pathname.startsWith(p))) {
-    if (await hasValidCliToken(request) || await hasValidToken(request))
+    if (await hasValidCliToken(request) || await hasValidDashboardToken(request))
       return NextResponse.next();
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
@@ -294,9 +355,7 @@ export async function proxy(request) {
   // Deny-by-default for /api/* — public allow-list bypasses, everything else requires auth.
   if (pathname.startsWith("/api/")) {
     if (isPublicApi(pathname)) return NextResponse.next();
-    if (await hasValidCliToken(request) || await isAuthenticated(request))
-      return NextResponse.next();
-    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+    return (await requireDashboardApiAccess(request)) ?? NextResponse.next();
   }
 
   // Protect all dashboard routes

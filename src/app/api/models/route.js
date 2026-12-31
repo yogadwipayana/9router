@@ -1,11 +1,23 @@
 import { NextResponse } from "next/server";
-import { getModelAliases, setModelAlias, getCustomModels } from "@/models";
-import { getEnabledModels } from "@/lib/disabledModelsDb";
+import { getModelAliases, setModelAlias, getCustomModels, getProviderNodes } from "@/models";
+import { getEnabledModels, getEnabledProviders, isProviderEnabled } from "@/lib/disabledModelsDb";
+import { fetchOpencodeLiveModels, openCodeFreeLimits } from "@/app/api/providers/suggested-models/filters.js";
+import openCode from "open-sse/providers/registry/opencode.js";
 import { AI_MODELS } from "@/shared/constants/models";
 import { getProviderAlias, ALIAS_TO_ID } from "@/shared/constants/providers";
 import { buildModelManagementCatalog } from "@/app/api/v1/models/route.js";
 import { getCapabilitiesForModel } from "open-sse/providers/capabilities.js";
 import { getThinkingLevels } from "open-sse/providers/thinkingLevels.js";
+
+// The dashboard stores enablement under the UI alias or the provider id, and for
+// compatible nodes under the node's prefix.
+async function getNodePrefixes() {
+  try {
+    return new Map((await getProviderNodes()).map((node) => [node.id, node.prefix]));
+  } catch {
+    return new Map();
+  }
+}
 
 // GET /api/models - Get models with aliases
 export async function GET(request) {
@@ -17,14 +29,34 @@ export async function GET(request) {
     }
 
     const modelAliases = await getModelAliases();
-    const enabled = await getEnabledModels();
+    const [enabledModels, enabledProviders, nodePrefixes] = await Promise.all([
+      getEnabledModels(),
+      getEnabledProviders(),
+      getNodePrefixes(),
+    ]);
+    // Fail closed, like /v1/models: a model is listed only when its provider is
+    // switched on and the model itself is on that provider's allowlist.
+    const allowlistFor = (provider) => {
+      const providerId = ALIAS_TO_ID[provider] || provider;
+      const keys = [provider, providerId, getProviderAlias(providerId), nodePrefixes.get(providerId)].filter(Boolean);
+      if (!isProviderEnabled(enabledProviders, ...keys)) return [];
+      return keys.flatMap((key) => (Array.isArray(enabledModels[key]) ? enabledModels[key] : []));
+    };
+    const allowlists = new Map();
+    const isListed = (provider, modelId) => {
+      if (!allowlists.has(provider)) allowlists.set(provider, new Set(allowlistFor(provider)));
+      return allowlists.get(provider).has(modelId);
+    };
 
-    const models = AI_MODELS
-      .filter((m) => {
-        const alias = getProviderAlias(m.provider) || m.provider;
-        const list = enabled[alias] || enabled[m.provider] || [];
-        return list.includes(m.model);
-      })
+    const freeAlias = getProviderAlias(openCode.id);
+    // No request to the vendor while none of its models can be listed.
+    const catalog = allowlistFor(openCode.id).length ? await fetchOpencodeLiveModels() : null;
+    const live = new Map((catalog?.models || []).map((model) => [model.id, model]));
+    const known = new Set(openCode.models.map((model) => model.id));
+    const extra = [...live.values()].filter((model) => !known.has(model.id))
+      .map(({ id, name }) => ({ provider: freeAlias, model: id, name }));
+    const models = AI_MODELS.concat(extra)
+      .filter((m) => isListed(m.provider, m.model))
       .map((m) => {
         const fullModel = `${m.provider}/${m.model}`;
         const providerAlias = getProviderAlias(m.provider) || m.provider;
@@ -36,7 +68,8 @@ export async function GET(request) {
         // vision:false and the "Add Vision Model" picker listed almost nothing.
         // Thinking levels are keyed the same way.
         const capsProvider = ALIAS_TO_ID[m.provider] || m.provider;
-        const c = getCapabilitiesForModel(capsProvider, m.model);
+        const c = (capsProvider === openCode.id && live.get(m.model)?.capabilities)
+          || getCapabilitiesForModel(capsProvider, m.model);
         const thinkingLevels = getThinkingLevels(capsProvider, m.model);
         return {
           ...m,
@@ -69,6 +102,9 @@ export async function GET(request) {
     const seenRouted = new Set(models.map((m) => m.routedModel));
     const customModels = (await getCustomModels()).filter((m) => {
       if (!m?.id || (m.kind || m.type || "llm") !== "llm") return false;
+      if (!isListed(m.providerAlias, m.id)) return false;
+      const providerId = ALIAS_TO_ID[m.providerAlias] || m.providerAlias;
+      if (providerId === openCode.id && seenRouted.has(`${freeAlias}/${m.id}`)) return false;
       if (seenRouted.has(`${m.providerAlias}/${m.id}`)) return false;
       return !seenFull.has(`${m.providerAlias}/${m.id}`);
     });
@@ -92,6 +128,7 @@ export async function GET(request) {
           contextWindow: c.contextWindow,
           maxOutput: c.maxOutput,
           ...(m.caps || {}),
+          ...(providerId === openCode.id && openCodeFreeLimits(m.id, live.get(m.id))),
         },
       });
     }

@@ -27,7 +27,6 @@ import { PROVIDERS } from "open-sse/config/providers.js";
 import { proxyAwareFetch } from "open-sse/utils/proxyFetch.js";
 import { resolveZedModels } from "open-sse/shared/zedAuth.js";
 import { resolveCommandCodeModels } from "open-sse/services/commandcodeModels.js";
-import { resolveOpencodeFreeModels } from "open-sse/services/opencodeModels.js";
 import { resolveMiniMaxModels } from "open-sse/services/minimaxModels.js";
 import { resolveCodeBuddyModels } from "open-sse/services/codebuddyModels.js";
 import { installCodeBuddyMetadataSource } from "open-sse/providers/codebuddyMetadataOverride.js";
@@ -36,7 +35,10 @@ import { resolveConnectionProxyConfig } from "@/lib/network/connectionProxy";
 import { createConnectionFetch } from "@/lib/network/connectionFetch.js";
 import { capabilitiesFromServiceKind, getCapabilitiesForModel, aggregateComboCapabilities } from "open-sse/providers/capabilities.js";
 import { getThinkingLevels } from "open-sse/providers/thinkingLevels.js";
+import { fetchOpencodeLiveModels, openCodeFreeLimits } from "@/app/api/providers/suggested-models/filters.js";
 import { getAzureDeploymentPool } from "open-sse/providers/azureDeployment.js";
+
+export { resetOpencodeModelsCache } from "@/app/api/providers/suggested-models/filters.js";
 
 // Qoder shares one live resolver across intl (qoder) and CN (qoder-cn); the
 // credentials carry the provider id so qoderModels picks the right region's
@@ -77,41 +79,6 @@ function comboSeatCapabilities(seat) {
   // misses the provider-scoped catalog entry and falls through to a default.
   const model = seat.slice(slash + 1).replace(/\([^()]+\)\s*$/, "").trim();
   return getCapabilitiesForModel(ALIAS_TO_PROVIDER_ID[alias] || alias, model);
-}
-
-// opencode is a no-auth free provider, so /v1/models lists it for every caller
-// and every listing would otherwise fan out to opencode.ai. This is the one
-// cache in front of that catalog: the service does the fetch (8s timeout) and
-// the parsing, and an injected fetch bypasses the service's own cache. A good
-// catalog is kept 15 minutes and concurrent callers share one request; a failed
-// or empty refresh keeps the last good catalog and backs off for 30 seconds, so
-// a slow or unreachable vendor is not re-fetched on every listing call.
-const OPENCODE_CACHE_TTL_MS = 15 * 60 * 1000;
-const OPENCODE_ERROR_TTL_MS = 30 * 1000;
-let opencodeModelsCache = { result: null, expiresAt: 0 };
-let opencodeModelsInflight = null;
-
-export function resetOpencodeModelsCache() {
-  opencodeModelsCache = { result: null, expiresAt: 0 };
-  opencodeModelsInflight = null;
-}
-
-function fetchOpencodeLiveModels() {
-  if (opencodeModelsCache.expiresAt > Date.now()) return Promise.resolve(opencodeModelsCache.result);
-  if (opencodeModelsInflight) return opencodeModelsInflight;
-
-  opencodeModelsInflight = resolveOpencodeFreeModels((url, init) => fetch(url, init))
-    .catch(() => null)
-    .then((result) => {
-      opencodeModelsCache = result
-        ? { result, expiresAt: Date.now() + OPENCODE_CACHE_TTL_MS }
-        : { result: opencodeModelsCache.result, expiresAt: Date.now() + OPENCODE_ERROR_TTL_MS };
-      return opencodeModelsCache.result;
-    })
-    .finally(() => {
-      opencodeModelsInflight = null;
-    });
-  return opencodeModelsInflight;
 }
 
 // Per-provider live model resolvers. Each receives a connection record and
@@ -358,6 +325,11 @@ function modelKind(model) {
   const k = model?.kind || model?.type;
   if (!k) return LLM_KIND;
   return MODEL_TYPE_TO_KIND[k] || LLM_KIND;
+}
+
+// Chat models flagged `imageGen` in the registry also serve /v1/images/generations.
+function isListedAsImage(model, kindFilter) {
+  return model?.imageGen === true && kindFilter.includes("image");
 }
 
 // For dynamic/unknown model IDs (compatible providers, alias map, custom models)
@@ -675,8 +647,8 @@ export async function buildModelsList(kindFilter, options = {}) {
       if (!providerMatchesKinds(providerId, kindFilter)) continue;
       if (!isProviderEnabled(enabledProviders, alias, providerId)) continue;
       for (const model of providerModels) {
-        if (!kindFilter.includes(modelKind(model))) continue;
-        if (!isEnabled(alias, model.id)) continue;
+        if (!kindFilter.includes(modelKind(model)) && !isListedAsImage(model, kindFilter)) continue;
+        if (!isEnabled(alias, model.id) && !isEnabled(providerId, model.id)) continue;
         models.push({
           id: `${alias}/${model.id}`,
           object: "model",
@@ -695,6 +667,9 @@ export async function buildModelsList(kindFilter, options = {}) {
 
       const modelId = String(customModel.id).trim();
       if (!modelId) continue;
+      const providerId = ALIAS_TO_PROVIDER_ID[providerAlias] || providerAlias;
+      if (!isProviderEnabled(enabledProviders, providerAlias, providerId)) continue;
+      if (!isEnabled(providerAlias, modelId) && !isEnabled(providerId, modelId)) continue;
 
       models.push({
         id: `${providerAlias}/${modelId}`,
@@ -731,6 +706,7 @@ export async function buildModelsList(kindFilter, options = {}) {
       const staticModelKindById = new Map(
         providerModels.map((m) => [m.id, modelKind(m)])
       );
+      const staticModelById = new Map(providerModels.map((m) => [m.id, m]));
       let liveModelKindById = new Map();
       let liveById = new Map();
 
@@ -762,11 +738,13 @@ export async function buildModelsList(kindFilter, options = {}) {
       // -thinking/-agentic variants per account). On failure, fall back to
       // whatever rawModelIds already holds.
       const liveSource = liveCatalogSource(providerId, conn, savedModels, skipDynamicFetch);
-      if (liveSource && !hasExplicitEnabledModels) {
+      // opencode reads its live rows even when the ids are pinned: they carry the
+      // free lanes' limits. The pinned ids themselves are kept as they are.
+      if (liveSource && (!hasExplicitEnabledModels || providerId === "opencode")) {
         try {
           const live = await liveSource(conn);
           if (live?.models?.length) {
-            rawModelIds = live.models.map((m) => m.id);
+            if (!hasExplicitEnabledModels) rawModelIds = live.models.map((m) => m.id);
             liveModelKindById = new Map(
               live.models
                 .filter((m) => m?.id)
@@ -850,7 +828,8 @@ export async function buildModelsList(kindFilter, options = {}) {
         const kind = customKind || liveKind || staticModelKindById.get(modelId) || inferKindFromUnknownModelId(modelId);
         // imageToText custom models stay in the LLM list (vision-capable chat models)
         const allowAsLlm = kind === "imageToText" && kindFilter.includes(LLM_KIND);
-        if (!kindFilter.includes(kind) && !allowAsLlm) continue;
+        const allowAsImage = isListedAsImage(staticModelById.get(modelId), kindFilter);
+        if (!kindFilter.includes(kind) && !allowAsLlm && !allowAsImage) continue;
         if (!isEnabled(outputAlias, modelId) && !isEnabled(staticAlias, modelId) && !isEnabled(providerId, modelId)) continue;
 
         const model = {
@@ -878,6 +857,13 @@ export async function buildModelsList(kindFilter, options = {}) {
             ...(typeof liveModel.isVL === "boolean" && { vision: liveModel.isVL }),
             ...(typeof liveModel.isReasoning === "boolean" && { reasoning: liveModel.isReasoning }),
           } : caps;
+        }
+        if (providerId === "opencode" && kind === LLM_KIND) {
+          model.capabilities = {
+            ...(staticCaps || getCapabilitiesForModel(providerId, modelId)),
+            ...model.capabilities,
+            ...openCodeFreeLimits(modelId, liveModel),
+          };
         }
         // Token limits under the snake_case names the OpenAI/OpenRouter
         // convention uses. `capabilities.contextWindow` is camelCase and nested,

@@ -22,7 +22,6 @@ import {
   KILOCODE_CONFIG,
   CLINE_CONFIG,
   CLINEPASS_CONFIG,
-  GITLAB_CONFIG,
   CODEBUDDY_CONFIG,
   KIMCHI_CONFIG,
   GROK_CLI_CONFIG,
@@ -1214,67 +1213,6 @@ const PROVIDERS = {
       providerSpecificData: { firstName: tokens.firstName, lastName: tokens.lastName },
     }),
   },
-  // GitLab Duo - Authorization Code Flow with PKCE
-  // Supports two login modes via loginMode metadata: "oauth" (default) or "pat"
-  gitlab: {
-    config: GITLAB_CONFIG,
-    flowType: "authorization_code_pkce",
-    buildAuthUrl: (config, redirectUri, state, codeChallenge, meta = {}) => {
-      const baseUrl = meta.baseUrl || config.defaultBaseUrl;
-      const clientId = meta.clientId || "";
-      const params = new URLSearchParams({
-        client_id: clientId,
-        redirect_uri: redirectUri,
-        response_type: "code",
-        state,
-        scope: config.scope,
-        code_challenge: codeChallenge,
-        code_challenge_method: config.codeChallengeMethod,
-      });
-      return `${baseUrl}${config.authorizeUrlPath}?${params.toString()}`;
-    },
-    exchangeToken: async (config, code, redirectUri, codeVerifier, state, meta = {}) => {
-      const baseUrl = meta.baseUrl || config.defaultBaseUrl;
-      const clientId = meta.clientId || "";
-      const clientSecret = meta.clientSecret || "";
-      const body = new URLSearchParams({
-        client_id: clientId,
-        grant_type: "authorization_code",
-        code,
-        redirect_uri: redirectUri,
-        code_verifier: codeVerifier,
-      });
-      if (clientSecret) body.set("client_secret", clientSecret);
-      const response = await fetch(`${baseUrl}${config.tokenUrlPath}`, {
-        method: "POST",
-        headers: { "Content-Type": "application/x-www-form-urlencoded", Accept: "application/json" },
-        body: body.toString(),
-      });
-      if (!response.ok) throw new Error(`GitLab token exchange failed: ${await response.text()}`);
-      const tokens = await response.json();
-      // Fetch user info
-      const userRes = await fetch(`${baseUrl}${config.userInfoUrlPath}`, {
-        headers: { Authorization: `Bearer ${tokens.access_token}` },
-      });
-      const user = userRes.ok ? await userRes.json() : {};
-      return { ...tokens, _user: user, _baseUrl: baseUrl, _clientId: clientId };
-    },
-    mapTokens: (tokens) => ({
-      accessToken: tokens.access_token,
-      refreshToken: tokens.refresh_token,
-      expiresIn: tokens.expires_in,
-      scope: tokens.scope,
-      providerSpecificData: {
-        username: tokens._user?.username || "",
-        email: tokens._user?.email || tokens._user?.public_email || "",
-        name: tokens._user?.name || "",
-        baseUrl: tokens._baseUrl,
-        clientId: tokens._clientId,
-        authKind: "oauth",
-      },
-    }),
-  },
-
   // CodeBuddy (Tencent) - Browser OAuth Polling Flow
   // 1. POST stateUrl → get { state, authUrl }
   // 2. Open authUrl in browser
@@ -1453,7 +1391,7 @@ export function getProviderNames() {
 
 /**
  * Generate auth data for a provider
- * @param {object} [meta] - Provider-specific metadata (e.g. gitlab clientId/baseUrl)
+ * @param {object} [meta] - Provider-specific metadata
  */
 export async function generateAuthData(providerName, redirectUri, meta) {
   const provider = getProvider(providerName);
@@ -1490,7 +1428,7 @@ export async function generateAuthData(providerName, redirectUri, meta) {
 
 /**
  * Exchange code for tokens
- * @param {object} [meta] - Provider-specific metadata (e.g. gitlab clientId/baseUrl)
+ * @param {object} [meta] - Provider-specific metadata
  */
 export async function exchangeTokens(providerName, code, redirectUri, codeVerifier, state, meta) {
   const provider = getProvider(providerName);
