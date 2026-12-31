@@ -33,6 +33,12 @@ vi.mock("next/headers", () => ({
 
 vi.mock("@/lib/auth/dashboardSession", () => ({
   setDashboardAuthCookie: mocks.setDashboardAuthCookie,
+  checkDashboardPassword: async (password, storedHash) => ({
+    isValid: storedHash
+      ? await mocks.bcryptCompare(password, storedHash)
+      : password === process.env.INITIAL_PASSWORD,
+    isDefault: false,
+  }),
 }));
 
 vi.mock("@/lib/auth/oidc", () => ({
@@ -67,8 +73,8 @@ function loginRequest(body) {
 describe("dashboard login route", () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    process.env.INITIAL_EMAIL = "yoga@gmail.com";
-    process.env.INITIAL_PASSWORD = "Fortuna1505";
+    process.env.INITIAL_EMAIL = "admin@example.com";
+    process.env.INITIAL_PASSWORD = "test-password";
     mocks.getClientIp.mockReturnValue("127.0.0.1");
     mocks.checkLock.mockReturnValue({ locked: false });
     mocks.recordFail.mockReturnValue({ remainingBeforeLock: 4 });
@@ -88,20 +94,20 @@ describe("dashboard login route", () => {
 
   it("accepts initial email and password from env", async () => {
     const response = await POST(loginRequest({
-      email: "yoga@gmail.com",
-      password: "Fortuna1505",
+      email: "admin@example.com",
+      password: "test-password",
     }));
 
     expect(response.status).toBe(200);
-    expect(response.body).toEqual({ success: true });
+    expect(response.body).toEqual({ success: true, mustChangePassword: false });
     expect(mocks.recordSuccess).toHaveBeenCalledWith("127.0.0.1");
     expect(mocks.setDashboardAuthCookie).toHaveBeenCalled();
   });
 
   it("normalizes email before checking env email", async () => {
     const response = await POST(loginRequest({
-      email: "  YOGA@GMAIL.COM  ",
-      password: "Fortuna1505",
+      email: "  Admin@Example.com  ",
+      password: "test-password",
     }));
 
     expect(response.status).toBe(200);
@@ -110,7 +116,7 @@ describe("dashboard login route", () => {
   it("rejects an invalid email even when password matches", async () => {
     const response = await POST(loginRequest({
       email: "other@example.com",
-      password: "Fortuna1505",
+      password: "test-password",
     }));
 
     expect(response.status).toBe(401);
@@ -120,7 +126,7 @@ describe("dashboard login route", () => {
   });
 
   it("requires both email and password", async () => {
-    const response = await POST(loginRequest({ password: "Fortuna1505" }));
+    const response = await POST(loginRequest({ password: "test-password" }));
 
     expect(response.status).toBe(400);
     expect(response.body.error).toBe("Email and password are required");
@@ -135,7 +141,7 @@ describe("dashboard login route", () => {
     mocks.bcryptCompare.mockResolvedValue(true);
 
     const response = await POST(loginRequest({
-      email: "yoga@gmail.com",
+      email: "admin@example.com",
       password: "custom-password",
     }));
 
