@@ -206,9 +206,13 @@ export async function pollForToken(providerName, deviceCode, codeVerifier, extra
         }
       }
       const tokens = provider.mapTokens(result.data, extra);
-      // Kiro IDC/Builder-ID tokens lack profileArn; resolve it to avoid 403
+      // Kiro IDC/Builder-ID tokens lack profileArn; resolve it to avoid 403.
+      // Resolve in the connection's region (IDC profiles live in the org region).
       if (providerName === "kiro" && !tokens.providerSpecificData?.profileArn) {
-        const profileArn = await fetchKiroProfileArn(tokens.accessToken);
+        const profileArn = await fetchKiroProfileArn(
+          tokens.accessToken,
+          tokens.providerSpecificData?.region,
+        );
         if (profileArn) tokens.providerSpecificData.profileArn = profileArn;
       }
       return { success: true, tokens };
