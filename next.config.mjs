@@ -38,13 +38,11 @@ const nextConfig = {
   outputFileTracingIncludes: {
     // serverExternalPackages keeps undici external; dynamic import("undici")
     // alone doesn't pull it into the trace, so force-ship the real package.
-    "*": ["./node_modules/undici/**/*"]
+    "*": ["./node_modules/undici/**/*"],
+    "/API.yaml": ["./docs/API.yaml"]
   },
   outputFileTracingExcludes: {
     "*": ["./gitbook/**/*"]
-  },
-  outputFileTracingIncludes: {
-    "/API.yaml": ["./docs/API.yaml"]
   },
   images: {
     unoptimized: true
